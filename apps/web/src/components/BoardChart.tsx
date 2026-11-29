@@ -4,8 +4,15 @@ import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { DataTable } from '../components/PageParts';
 import { parseChartDefinition, parseExtractScript } from '../data/chartDefinition';
-import { runChartScript, type ScriptDraft } from '../data/chartScript';
+import {
+  addDays,
+  runChartScript,
+  validDay,
+  type ScriptDraft,
+  type Window,
+} from '../data/chartScript';
 import { type ChartPoint, type CustomChart } from '../data/customCharts';
+import { DateRangeFilter } from './DateRangeFilter';
 import {
   executionDownloadUrl,
   getChart,
@@ -29,12 +36,6 @@ function timeOf(value?: string | null) {
   }).format(new Date(value));
 }
 
-function addDays(day: string, offset: number) {
-  const date = new Date(`${day}T00:00:00Z`);
-  date.setUTCDate(date.getUTCDate() + offset);
-  return date.toISOString().slice(0, 10);
-}
-
 function defaultParameters(spec?: ChartSpec | null) {
   const parameters: Record<string, Cell> = {};
   if (!spec) return parameters;
@@ -42,17 +43,21 @@ function defaultParameters(spec?: ChartSpec | null) {
     if (definition.default !== undefined) parameters[name] = definition.default;
   }
   if (spec.window) {
-    const endDay = addDays(
-      new Intl.DateTimeFormat('en-CA', {
-        timeZone: 'Asia/Shanghai',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-      }).format(new Date()),
-      1,
-    );
-    parameters.startDay = addDays(endDay, -spec.window.days);
-    parameters.endDay = endDay;
+    if (parameters.endDay === undefined) {
+      parameters.endDay = addDays(
+        new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Asia/Shanghai',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(new Date()),
+        1,
+      );
+    }
+    const endDay = parameters.endDay;
+    if (parameters.startDay === undefined && validDay(endDay)) {
+      parameters.startDay = addDays(endDay, -spec.window.days);
+    }
   }
   return parameters;
 }
@@ -83,14 +88,13 @@ function toPoints(rows: Record<string, Cell>[]): ChartPoint[] {
   });
 }
 
-function sqlDraft(chart: CustomChart, detail: Awaited<ReturnType<typeof getChart>>) {
-  const spec = detail.spec;
+function readScriptDraft(spec?: ChartSpec | null): ScriptDraft | undefined {
   if (!spec || spec.source !== 'js' || !spec.definition || !spec.scripts) return undefined;
   try {
     const definition = parseChartDefinition(spec.definition);
     if (definition.source !== 'js') return undefined;
     const extract = parseExtractScript(spec.scripts.extract);
-    const draft: ScriptDraft = {
+    return {
       code: spec.scripts.js,
       etl: {
         code: spec.scripts.extract,
@@ -100,9 +104,6 @@ function sqlDraft(chart: CustomChart, detail: Awaited<ReturnType<typeof getChart
       refreshWindow: spec.refresh?.refreshWindow ?? definition.refresh.refreshWindow,
       intervalMinutes: spec.refresh?.intervalMinutes ?? definition.refresh.intervalMinutes,
     };
-    chart.definition = spec.definition;
-    chart.script = { draft, status: 'waiting', version: 1 };
-    return chart;
   } catch {
     return undefined;
   }
@@ -115,6 +116,7 @@ export function BoardChart({
   presenting = false,
   onRemove,
   refreshKey = 0,
+  dashboardDates,
 }: {
   chart: ChartSummary;
   title?: string;
@@ -122,12 +124,15 @@ export function BoardChart({
   presenting?: boolean;
   onRemove?: () => void;
   refreshKey?: number;
+  dashboardDates?: { range?: Window };
 }) {
-  const [result, setResult] = useState<ExecutionResult>();
-  const [scriptPoints, setScriptPoints] = useState<ChartPoint[]>();
+  const [sqlResult, setSqlResult] = useState<ExecutionResult>();
+  const [jsPoints, setJsPoints] = useState<ChartPoint[]>();
+  const [resultRange, setResultRange] = useState<string>();
   const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'failed'>('idle');
   const [error, setError] = useState('');
   const [nonce, setNonce] = useState(0);
+  const [selectedWindow, setSelectedWindow] = useState<Window>();
   const active = useRef<AbortController>();
   const isSql = chart.source === 'sql';
   const detail = useQuery({
@@ -136,6 +141,22 @@ export function BoardChart({
     enabled: !chart.archived,
     staleTime: 30_000,
   });
+  const spec = detail.data?.spec;
+  const scriptDraft = useMemo(() => readScriptDraft(spec), [spec]);
+  const requestedWindow = (isSql ? spec?.window : scriptDraft)
+    ? dashboardDates
+      ? dashboardDates.range
+      : selectedWindow
+    : undefined;
+  const rangeKey = requestedWindow && `${requestedWindow.startDay}/${requestedWindow.endDay}`;
+  const result = resultRange === rangeKey ? sqlResult : undefined;
+  const scriptPoints = resultRange === rangeKey ? jsPoints : undefined;
+  const defaults = defaultParameters(spec);
+  const defaultWindow =
+    spec?.window && validDay(defaults.startDay) && validDay(defaults.endDay)
+      ? { startDay: defaults.startDay, endDay: defaults.endDay }
+      : scriptDraft?.refreshWindow;
+  const filterWindow = selectedWindow ?? defaultWindow;
 
   useEffect(() => {
     if (!isSql || chart.archived || !detail.data) return;
@@ -143,18 +164,19 @@ export function BoardChart({
     active.current = controller;
     setStatus('loading');
     setError('');
-    setScriptPoints(undefined);
-    const defaults = defaultParameters(detail.data.spec);
+    const parameters = requestedWindow && { ...requestedWindow };
     const latest =
       refreshKey === 0 &&
       nonce === 0 &&
+      !requestedWindow &&
       detail.data.latest?.status === 'succeeded' &&
-      sameParameters(detail.data.latest.parameters, defaults)
+      sameParameters(detail.data.latest.parameters, defaultParameters(detail.data.spec))
         ? detail.data.latest
         : undefined;
     // Reuse the chart's latest successful result unless a refresh was requested.
+    const execute = () => runChartExecution(chart.id, { parameters, signal: controller.signal });
     const load = async () => {
-      if (!latest) return runChartExecution(chart.id, { signal: controller.signal });
+      if (!latest) return execute();
       try {
         return await runChartExecution(chart.id, {
           executionId: latest.executionId,
@@ -163,13 +185,14 @@ export function BoardChart({
       } catch (failure) {
         if (controller.signal.aborted) throw failure;
         // The stored result expired or the pointer went stale; run a fresh query.
-        return runChartExecution(chart.id, { signal: controller.signal });
+        return execute();
       }
     };
     load()
       .then((value) => {
         if (controller.signal.aborted) return;
-        setResult(value);
+        setSqlResult(value);
+        setResultRange(rangeKey);
         setStatus('success');
       })
       .catch((failure: unknown) => {
@@ -178,34 +201,27 @@ export function BoardChart({
         setStatus('failed');
       });
     return () => controller.abort();
-  }, [chart.id, chart.archived, detail.data, isSql, nonce, refreshKey]);
+  }, [chart.id, chart.archived, detail.data, isSql, nonce, rangeKey, refreshKey, requestedWindow]);
 
   useEffect(() => {
-    if (isSql || chart.archived) return;
-    const controller = new AbortController();
-    active.current = controller;
-    const source = detail.data;
-    if (!source) return;
-    const base: CustomChart = {
-      id: chart.id,
-      name: chart.name,
-      kind: chart.kind,
-      dataset: chart.dataset,
-      points: [],
-    };
-    const prepared = sqlDraft(base, source);
-    if (!prepared?.script) {
+    if (isSql || chart.archived || !detail.data) return;
+    if (!scriptDraft) {
       setError('JS 图表缺少脚本配置。');
       setStatus('failed');
       return;
     }
-    const draft = prepared.script.draft;
+    const controller = new AbortController();
+    active.current = controller;
+    const draft = requestedWindow
+      ? { ...scriptDraft, refreshWindow: requestedWindow }
+      : scriptDraft;
     setStatus('loading');
     setError('');
     void runChartScript(draft, chart.kind, 'refresh', undefined, controller.signal)
       .then((value) => {
         if (controller.signal.aborted) return;
-        setScriptPoints(value.points);
+        setJsPoints(value.points);
+        setResultRange(rangeKey);
         setStatus('success');
       })
       .catch((failure: unknown) => {
@@ -215,15 +231,15 @@ export function BoardChart({
       });
     return () => controller.abort();
   }, [
-    chart.id,
     chart.archived,
     chart.kind,
-    chart.name,
-    chart.dataset,
     detail.data,
     isSql,
     nonce,
+    rangeKey,
     refreshKey,
+    requestedWindow,
+    scriptDraft,
   ]);
 
   const rows = result?.rows;
@@ -271,6 +287,18 @@ export function BoardChart({
           </button>
         )}
       </div>
+
+      {!chart.archived && !presenting && !dashboardDates && filterWindow && (
+        <DateRangeFilter
+          className="mb-3"
+          label={`${title ?? chart.name}日期筛选`}
+          initialRange={filterWindow}
+          onApply={(range) => {
+            setSelectedWindow(range);
+            refresh();
+          }}
+        />
+      )}
 
       {chart.archived && (
         <p className="my-3 text-sm text-muted">

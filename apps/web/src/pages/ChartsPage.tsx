@@ -112,7 +112,7 @@ export function ChartsPage() {
       {viewing && (
         <Dialog title="图表预览" className="dc-dialog-wide" onClose={close}>
           <div className="mt-4">
-            <BoardChart chart={viewing} />
+            <BoardChart key={viewing.id} chart={viewing} />
           </div>
         </Dialog>
       )}

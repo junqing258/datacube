@@ -4,7 +4,9 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useHref, useSearchParams } from 'react-router-dom';
 import { BoardCard } from '../components/BoardCard';
 import { BoardChart } from '../components/BoardChart';
+import { DateRangeFilter } from '../components/DateRangeFilter';
 import { Dialog, PageHeading } from '../components/PageParts';
+import { type Window } from '../data/chartScript';
 import { apiFailure, apiMessage } from '../services/api';
 import {
   addDashboardCard,
@@ -42,12 +44,14 @@ export function DashboardsPage() {
   const [status, setStatus] = useState('');
   const [presentationBoard, setPresentationBoard] = useState<string>();
   const [refreshKey, setRefreshKey] = useState(0);
+  const [dateFilter, setDateFilter] = useState<{ boardId: string; range: Window }>();
   const boardView = useRef<HTMLDivElement>(null);
 
   const dashboards = useQuery({ queryKey: ['dashboards'], queryFn: listDashboards });
   const charts = useQuery({ queryKey: ['charts'], queryFn: () => listCharts() });
   const all = dashboards.data ?? [];
   const board = all.find((item) => item.id === query.get('board'));
+  const dateRange = dateFilter && dateFilter.boardId === board?.id ? dateFilter.range : undefined;
   const original = all.find((item) => item.id === query.get('copy'));
   const creating = query.has('new') || Boolean(original);
   const active = all.filter((item) => !item.archived);
@@ -350,6 +354,15 @@ export function DashboardsPage() {
                   )}
                 </div>
               </div>
+              {board.cards.some((card) => !card.chart.archived) && (
+                <DateRangeFilter
+                  key={board.id}
+                  className="mt-4"
+                  label="看板日期筛选"
+                  initialRange={dateRange}
+                  onApply={(range) => setDateFilter({ boardId: board.id, range })}
+                />
+              )}
               {status && (
                 <p className="mt-3 text-sm text-muted" role="status">
                   {status}
@@ -377,6 +390,7 @@ export function DashboardsPage() {
                       fullWidth={card.layout?.fullWidth === true}
                       presenting={presenting}
                       refreshKey={refreshKey}
+                      dashboardDates={{ range: dateRange }}
                       onRemove={
                         editing && !presenting && board.canEdit
                           ? () => removeCard.mutate(card.id)

@@ -66,6 +66,12 @@ export function validDay(value: unknown): value is string {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
+export function addDays(day: string, offset: number) {
+  const date = new Date(`${day}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + offset);
+  return date.toISOString().slice(0, 10);
+}
+
 export function matchesFieldType(type: FieldType, value: unknown): value is Exclude<Cell, null> {
   if (type === 'date') return validDay(value);
   return typeof value === type && (type !== 'number' || Number.isFinite(value));
