@@ -30,7 +30,7 @@
 - Nest 默认 `express.json` 会消费 body。SDK v2 的 `toNodeHandler` 需要原始 body 或显式 `parsedBody`；阶段 1 需确定 `bodyParser: false`、路由级 body parser 或传参方案。
 - 服务使用 Streamable HTTP，由 SDK 接管协议请求、响应和错误。首版使用 JSON 响应（`responseMode: 'json'`）及无会话部署；校验传入的 `Origin`，无效时返回 403。GET/DELETE 返回 405。[Streamable HTTP 规范](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
 - TLS 在反向代理终止，转发 `Authorization`、`Origin`、`Content-Type`、`Accept`、`MCP-Protocol-Version`、`Mcp-Method`、`Mcp-Name`。`/mcp` 对传入的 Origin 精确匹配 `MCP_ALLOWED_ORIGINS`，无 Origin 的非浏览器请求继续走 Bearer 鉴权。`OPTIONS` 预检在鉴权前响应，允许配置的来源、`POST` 和上述请求头，暴露 `WWW-Authenticate` 和 `Retry-After`，设置 `Vary: Origin`，不启用 Cookie。入口统一限制请求体和超时。
-- 新增环境配置：`MCP_ENABLED`（默认关闭）、`MCP_SPACE_SCOPES`（空间 ID 到已启用 scope 列表的 JSON 映射，默认空对象）、`MCP_PUBLIC_URL`、`WEB_BASE_URL`、`MCP_ALLOWED_ORIGINS`（逗号分隔的完整 Origin，默认空）、`MCP_PREAUTH_RATE_LIMIT_PER_MINUTE`、`MCP_MAX_BODY_BYTES`、`MCP_REQUEST_TIMEOUT_MS`、`MCP_RATE_LIMIT_PER_MINUTE`，并写入 `apps/server/.env.example`。启动时校验映射格式和 scope 枚举。所有 API 实例和工作进程使用同一份配置。
+- 新增环境配置：`MCP_ENABLED`（未设置时默认开启，设为 `false` 关闭）、`MCP_SPACE_SCOPES`（空间 ID 到已启用 scope 列表的 JSON 映射，默认空；留空时所有空间默认拥有全部 scope，配置后仅列出的空间可用）、`MCP_PUBLIC_URL`、`WEB_BASE_URL`、`MCP_ALLOWED_ORIGINS`（逗号分隔的完整 Origin，默认空）、`MCP_PREAUTH_RATE_LIMIT_PER_MINUTE`、`MCP_MAX_BODY_BYTES`、`MCP_REQUEST_TIMEOUT_MS`、`MCP_RATE_LIMIT_PER_MINUTE`，并写入 `apps/server/.env.example`。启动时校验映射格式和 scope 枚举。所有 API 实例和工作进程使用同一份配置。
 
 ### 3.2 SDK 与协议基线
 
@@ -110,7 +110,7 @@
 ### 5.2 数据可见性（首版必须补齐）
 
 - **字段授权语义。** Web 与 MCP 共用字段授权规则。普通成员先通过数据集授权检查，再按 `FieldGrant` 过滤，空名单不给予字段权限。管理员可访问空间内的非敏感字段，敏感字段也须显式授权。只为原先依赖空名单回退的有效 `DatasetGrant` 回填非敏感字段，保留已有显式名单，更新 seed 和新建授权流程。切换和回滚按 §5.2.1 执行。 [DatasetsService](../apps/server/src/modules/datasets/datasets.service.ts)
-- **MCP SQL 子集。** 三库使用相同的语法白名单和各自的标识符解析规则。支持单条只读 `SELECT`，读取主数据集绑定的单一基表或已核验视图。支持显式列、带引号标识符、列别名、`:name` 参数、比较、布尔条件、`IN` 字面量或参数列表、`BETWEEN`、按列分组及按列或输出别名排序。聚合支持 `SUM`、`COUNT(列)`、`AVG`、`MIN`、`MAX`。日期条件使用日期字段和绑定参数。`COUNT(*)`、`COUNT(DISTINCT ...)`、`CASE`、算术、日期函数、通配符、JOIN、CTE、子查询及集合运算超出 MCP 子集。
+- **MCP SQL 子集。** 三库使用相同的语法白名单和各自的标识符解析规则。支持单条只读 `SELECT`，读取主数据集绑定的单一基表或已核验视图。支持显式列、带引号标识符、列别名、`:name` 参数、比较、布尔条件、`IN` 字面量或参数列表、`BETWEEN`、按列分组及按列或输出别名排序、`LIMIT` 限制返回行数（结果仍受 MCP 返回行数和字节上限约束）。聚合支持 `SUM`、`COUNT(列)`、`AVG`、`MIN`、`MAX`。日期条件使用日期字段和绑定参数。`COUNT(*)`、`COUNT(DISTINCT ...)`、`CASE`、算术、日期函数、通配符、JOIN、CTE、子查询及集合运算超出 MCP 子集。
 - **共用权限校验。** Web 与 MCP 共用目标方言的解析、对象绑定、依赖提取和字段授权。Web 保存 SQL、执行图表和 SQL 模式即时读取可使用附录 C 验证过的存量结构。MCP 创建、修改 SQL 或执行额外检查 MCP 子集。依赖提取覆盖投影、函数参数、筛选、分组、排序及影响行集合的依赖。源库使用最小权限的只读账号或 SQLite 只读连接，并限制文件、网络和系统能力。
 
 | 查询情况                              | Web 保存或执行             | MCP `run_chart`                     |

@@ -19,6 +19,8 @@ export interface McpSettingsSnapshot {
   requestTimeoutMs: number;
   executionTimeoutMs: number;
   spaceScopes: Record<string, McpScope[]>;
+  /** Scopes granted to spaces omitted from MCP_SPACE_SCOPES. */
+  defaultScopes: McpScope[];
 }
 
 function positiveInt(value: string | undefined, fallback: number, max: number) {
@@ -66,8 +68,13 @@ export class McpSettingsService {
   private readonly settings: McpSettingsSnapshot;
 
   constructor(config: ConfigService) {
+    const spaceScopes = parseSpaceScopes(config.get<string>('MCP_SPACE_SCOPES'));
+    const disabled = ['false', '0'].includes(
+      (config.get<string>('MCP_ENABLED') ?? '').trim().toLowerCase(),
+    );
     this.settings = {
-      enabled: config.get<string>('MCP_ENABLED') === 'true',
+      // Enabled unless explicitly disabled, so deployments have MCP on by default.
+      enabled: !disabled,
       publicUrl: (config.get<string>('MCP_PUBLIC_URL') ?? '').trim(),
       webBaseUrl: (config.get<string>('WEB_BASE_URL') ?? 'http://localhost:5173').replace(
         /\/+$/,
@@ -94,7 +101,10 @@ export class McpSettingsService {
         120_000,
         600_000,
       ),
-      spaceScopes: parseSpaceScopes(config.get<string>('MCP_SPACE_SCOPES')),
+      spaceScopes,
+      // An empty map grants every space the full scope set; a configured map
+      // restricts MCP to the spaces listed in it.
+      defaultScopes: Object.keys(spaceScopes).length ? [] : sortScopes(MCP_SCOPES),
     };
   }
 
@@ -136,7 +146,7 @@ export class McpSettingsService {
 
   /** Configured scopes for a space, empty when the space has left the pilot. */
   availableScopes(spaceId: string): McpScope[] {
-    return this.settings.spaceScopes[spaceId] ?? [];
+    return this.settings.spaceScopes[spaceId] ?? this.settings.defaultScopes;
   }
 
   isSpaceEnabled(spaceId: string) {

@@ -614,12 +614,12 @@ GROUP BY ${day}
 ORDER BY ${day}`,
     },
     {
-      name: '场次净成交额前 8（元）',
+      name: '场次净成交额前 7（元）',
       kind: 'bar',
       sql: `SELECT session_name AS label, net_amount AS value
 ${source}
 ORDER BY net_amount DESC, ${day} DESC, session_name
-LIMIT 8`,
+LIMIT 7`,
     },
     {
       name: '平台退款金额占支付金额（%）',

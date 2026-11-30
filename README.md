@@ -83,10 +83,11 @@ pnpm dev
 
 服务端在 `/mcp` 挂载 Streamable HTTP MCP 服务，独立于 `/api` 前缀和浏览器会话守卫，使用 `Authorization: Bearer <DATACUBE_API_KEY>`。首版提供 `list_datasets`、`list_charts`、`get_chart`、`create_chart`、`update_chart`、`delete_chart`、`run_chart`、`get_chart_result` 八个工具。
 
-在 `apps/server/.env.local` 开启并配置试点空间：
+部署模板默认启用 MCP：`MCP_ENABLED` 未设置时视为开启，设为 `false` 可关闭；`MCP_SPACE_SCOPES` 留空时所有空间默认拥有全部 scope，填写映射后仅列出的空间可签发 Key。按需覆盖以下配置：
 
 ```bash
 MCP_ENABLED=true
+# 留空则所有空间默认拥有全部 scope；填写后仅列出的空间可用
 # 空间 ID -> 启用的 scope；chart:archive 必须同时启用 chart:read
 MCP_SPACE_SCOPES='{"<space-id>":["dataset:read","chart:read","chart:create","chart:update","chart:archive","chart:execute"]}'
 MCP_PUBLIC_URL=https://bi.example.com/mcp

@@ -38,37 +38,52 @@ export class AiAccessService {
     };
   }
 
-  async audit(identity: InvocationIdentity, limit = 50) {
-    const take = Math.min(Math.max(Math.trunc(limit) || 50, 1), 100);
-    const events = await this.prisma.auditEvent.findMany({
-      where: { spaceId: identity.spaceId, userId: identity.userId, origin: 'mcp' },
-      select: {
-        id: true,
-        action: true,
-        targetId: true,
-        status: true,
-        errorCode: true,
-        requestId: true,
-        durationMs: true,
-        apiKeyId: true,
-        createdAt: true,
-        apiKey: { select: { name: true, prefix: true } },
-      },
-      orderBy: { createdAt: 'desc' },
-      take,
-    });
-    return events.map((event) => ({
-      id: event.id,
-      action: event.action,
-      tool: event.targetId,
-      status: event.status,
-      errorCode: event.errorCode,
-      requestId: event.requestId,
-      durationMs: event.durationMs,
-      keyId: event.apiKeyId,
-      keyName: event.apiKey?.name ?? null,
-      keyPrefix: event.apiKey?.prefix ?? null,
-      createdAt: event.createdAt.toISOString(),
-    }));
+  async audit(
+    identity: InvocationIdentity,
+    { page = 1, pageSize = 20 }: { page?: number; pageSize?: number } = {},
+  ) {
+    const size = Math.min(Math.max(Math.trunc(pageSize) || 20, 1), 100);
+    const current = Math.max(Math.trunc(page) || 1, 1);
+    const where = { spaceId: identity.spaceId, userId: identity.userId, origin: 'mcp' };
+    const select = {
+      id: true,
+      action: true,
+      targetId: true,
+      status: true,
+      errorCode: true,
+      requestId: true,
+      durationMs: true,
+      apiKeyId: true,
+      createdAt: true,
+      apiKey: { select: { name: true, prefix: true } },
+    };
+    const [total, events] = await this.prisma.$transaction([
+      this.prisma.auditEvent.count({ where }),
+      this.prisma.auditEvent.findMany({
+        where,
+        select,
+        orderBy: { createdAt: 'desc' },
+        skip: (current - 1) * size,
+        take: size,
+      }),
+    ]);
+    return {
+      items: events.map((event) => ({
+        id: event.id,
+        action: event.action,
+        tool: event.targetId,
+        status: event.status,
+        errorCode: event.errorCode,
+        requestId: event.requestId,
+        durationMs: event.durationMs,
+        keyId: event.apiKeyId,
+        keyName: event.apiKey?.name ?? null,
+        keyPrefix: event.apiKey?.prefix ?? null,
+        createdAt: event.createdAt.toISOString(),
+      })),
+      total,
+      page: current,
+      pageSize: size,
+    };
   }
 }

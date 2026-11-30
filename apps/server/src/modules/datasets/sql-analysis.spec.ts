@@ -19,6 +19,25 @@ describe('analyzeSql', () => {
     expect(result.analysis.dependency.rowAggregate).toBe(false);
   });
 
+  it('accepts LIMIT inside the MCP subset and proves its dependencies', () => {
+    const result = analyzeSql(
+      `SELECT session_name AS label, net_amount AS value
+       FROM live_sessions
+       WHERE day >= :startDay AND day < :endDay
+       ORDER BY net_amount DESC, day DESC, session_name
+       LIMIT 7`,
+      {
+        table: 'live_sessions',
+        fields: ['day', 'platform', 'session_name', 'net_amount'],
+        subsetOnly: true,
+      },
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.analysis.dependency.fields).toEqual(['day', 'net_amount', 'session_name']);
+    expect(result.analysis.dependency.tables).toEqual(['live_sessions']);
+  });
+
   it('rejects constructs outside the MCP subset', () => {
     const cases = [
       ['WITH x AS (SELECT day FROM sales_daily) SELECT day FROM x', 'WITH'],

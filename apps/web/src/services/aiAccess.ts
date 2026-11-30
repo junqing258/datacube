@@ -62,9 +62,16 @@ export function getAiAccess() {
   return api.get<AiAccessOverview>('/ai-access').then((response) => response.data);
 }
 
-export function getAiCalls(limit = 30) {
+export interface AiCallsPage {
+  items: AiCallRecord[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export function getAiCalls(page = 1, pageSize = 20) {
   return api
-    .get<AiCallRecord[]>('/ai-access/calls', { params: { limit } })
+    .get<AiCallsPage>('/ai-access/calls', { params: { page, pageSize } })
     .then((response) => response.data);
 }
 

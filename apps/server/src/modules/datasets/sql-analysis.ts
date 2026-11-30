@@ -407,9 +407,6 @@ export function analyzeSql(
       if (token.kind === 'word' && token.value.toLowerCase() === 'having') {
         if (options.subsetOnly) failSubset('MCP 执行不支持 HAVING。');
       }
-      if (token.kind === 'word' && token.value.toLowerCase() === 'limit') {
-        if (options.subsetOnly) failSubset('MCP 执行不支持 LIMIT。');
-      }
       if (
         token.kind === 'word' &&
         ['union', 'intersect', 'except'].includes(token.value.toLowerCase())

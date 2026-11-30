@@ -53,6 +53,67 @@ export function DataTable({ headers, rows }: { headers: string[]; rows: ReactNod
   );
 }
 
+export function Pagination({
+  page,
+  pageSize,
+  total,
+  onPageChange,
+  onPageSizeChange,
+  pageSizeOptions = [10, 20, 50],
+}: {
+  page: number;
+  pageSize: number;
+  total: number;
+  onPageChange: (page: number) => void;
+  onPageSizeChange?: (pageSize: number) => void;
+  pageSizeOptions?: number[];
+}) {
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  return (
+    <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-muted">
+      <span>共 {total} 条</span>
+      <div className="flex flex-wrap items-center gap-2">
+        {onPageSizeChange && (
+          <label className="flex items-center gap-1.5">
+            每页
+            <select
+              className="dc-control min-h-9 py-1"
+              value={pageSize}
+              onChange={(event) => onPageSizeChange(Number(event.target.value))}
+            >
+              {pageSizeOptions.map((option) => (
+                <option key={option} value={option}>
+                  {option}
+                </option>
+              ))}
+            </select>
+            条
+          </label>
+        )}
+        <button
+          type="button"
+          className="dc-btn min-h-9 px-3 py-1"
+          disabled={page <= 1}
+          onClick={() => onPageChange(page - 1)}
+        >
+          上一页
+        </button>
+        <span>
+          第 {page} / {pages} 页
+        </span>
+        <button
+          type="button"
+          className="dc-btn min-h-9 px-3 py-1"
+          disabled={page >= pages}
+          onClick={() => onPageChange(page + 1)}
+        >
+          下一页
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function Dialog({
   title,
   onClose,

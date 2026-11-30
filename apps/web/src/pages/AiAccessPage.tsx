@@ -1,6 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
-import { DataTable, Dialog, PageHeading } from '../components/PageParts';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { DataTable, Dialog, PageHeading, Pagination } from '../components/PageParts';
 import { apiMessage } from '../services/api';
 import {
   createApiKey,
@@ -28,9 +28,15 @@ function statusOf(key: ApiKeyRecord) {
 
 export function AiAccessPage() {
   const queryClient = useQueryClient();
+  const [callPage, setCallPage] = useState(1);
+  const [callPageSize, setCallPageSize] = useState(20);
   const overview = useQuery({ queryKey: ['ai-access'], queryFn: getAiAccess });
   const keys = useQuery({ queryKey: ['api-keys'], queryFn: listApiKeys });
-  const calls = useQuery({ queryKey: ['ai-calls'], queryFn: () => getAiCalls(30) });
+  const calls = useQuery({
+    queryKey: ['ai-calls', callPage, callPageSize],
+    queryFn: () => getAiCalls(callPage, callPageSize),
+    placeholderData: keepPreviousData,
+  });
   const [dialog, setDialog] = useState<'create' | 'key' | 'config'>();
   const [copyStatus, setCopyStatus] = useState('');
   const [createdKey, setCreatedKey] = useState('');
@@ -91,6 +97,12 @@ export function AiAccessPage() {
     (overview.data?.scopes ?? []).map((scope) => [scope.value, scope.label]),
   );
   const config = overview.data ? JSON.stringify(overview.data.clientConfig, null, 2) : '{}';
+  const callTotal = calls.data?.total ?? 0;
+  const callPages = Math.max(1, Math.ceil(callTotal / callPageSize));
+
+  useEffect(() => {
+    if (callPage > callPages) setCallPage(callPages);
+  }, [callPage, callPages]);
 
   return (
     <>
@@ -213,13 +225,13 @@ export function AiAccessPage() {
 
       <section className="dc-page-card mt-5">
         <h2>调用记录</h2>
-        <p className="mt-2 text-muted">按当前成员和 Key 查询最近的 MCP 调用，已脱敏。</p>
+        <p className="mt-2 text-muted">按当前成员和 Key 分页查询 MCP 调用，已脱敏。</p>
         {calls.isLoading ? (
           <p className="mt-4 text-muted">正在加载调用记录…</p>
-        ) : calls.data?.length ? (
+        ) : calls.data?.items.length ? (
           <DataTable
             headers={['时间', '工具', 'Key', '状态', '耗时', '错误码']}
-            rows={calls.data.map((call) => [
+            rows={calls.data.items.map((call) => [
               timeOf(call.createdAt),
               call.tool ? <code>{call.tool}</code> : call.action,
               call.keyName ? `${call.keyName}（${call.keyPrefix}••）` : '—',
@@ -230,6 +242,18 @@ export function AiAccessPage() {
           />
         ) : (
           <p className="mt-4 text-muted">暂无调用记录。</p>
+        )}
+        {calls.data && (
+          <Pagination
+            page={calls.data.page}
+            pageSize={calls.data.pageSize}
+            total={calls.data.total}
+            onPageChange={setCallPage}
+            onPageSizeChange={(next) => {
+              setCallPageSize(next);
+              setCallPage(1);
+            }}
+          />
         )}
       </section>
 

@@ -18,8 +18,12 @@ export class AiAccessController {
   calls(
     @CurrentSpace() spaceId: string,
     @CurrentSession() session: RequestSession,
-    @Query('limit') limit?: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
   ) {
-    return this.access.audit(sessionIdentity(session, spaceId), limit ? Number(limit) : 50);
+    return this.access.audit(sessionIdentity(session, spaceId), {
+      page: page ? Number(page) : undefined,
+      pageSize: pageSize ? Number(pageSize) : undefined,
+    });
   }
 }
