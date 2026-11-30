@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { DatasetsService } from '../datasets/datasets.service';
+import { type InvocationIdentity } from '../auth/invocation';
 
 /**
  * Browser-side JS chart transforms still read data through this route.
@@ -14,7 +15,7 @@ export class ChartDataService {
     return this.datasets.list(spaceId, userId, role);
   }
 
-  read(spaceId: string, userId: string, role: string | null, body: unknown) {
-    return this.datasets.read(spaceId, userId, role, body);
+  read(identity: InvocationIdentity, body: unknown) {
+    return this.datasets.read(identity, body);
   }
 }

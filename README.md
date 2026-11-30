@@ -79,6 +79,51 @@ pnpm dev
 - PostgreSQL 和 MySQL 使用只读连接字符串，`secretRef` 指向 `CHART_DATA_CONNECTIONS` 中的连接标识。SQL 的访问范围由业务数据库账号的授权限定，SQLite 则以只读方式访问配置的文件。
 - 看板、卡片、收藏和查询版本保存在平台数据库。看板写入提交 `expectedVersion`，冲突返回 `409 DASHBOARD_VERSION_CONFLICT`。
 
+## AI 接入与 MCP
+
+服务端在 `/mcp` 挂载 Streamable HTTP MCP 服务，独立于 `/api` 前缀和浏览器会话守卫，使用 `Authorization: Bearer <DATACUBE_API_KEY>`。首版提供 `list_datasets`、`list_charts`、`get_chart`、`create_chart`、`update_chart`、`delete_chart`、`run_chart`、`get_chart_result` 八个工具。
+
+在 `apps/server/.env.local` 开启并配置试点空间：
+
+```bash
+MCP_ENABLED=true
+# 空间 ID -> 启用的 scope；chart:archive 必须同时启用 chart:read
+MCP_SPACE_SCOPES='{"<space-id>":["dataset:read","chart:read","chart:create","chart:update","chart:archive","chart:execute"]}'
+MCP_PUBLIC_URL=https://bi.example.com/mcp
+WEB_BASE_URL=https://bi.example.com
+MCP_ALLOWED_ORIGINS=https://bi.example.com
+```
+
+`MCP_PUBLIC_URL`、`WEB_BASE_URL` 和 `MCP_ALLOWED_ORIGINS` 会直接展示/用于「AI接入」页。浏览器 Origin 必须精确匹配 `MCP_ALLOWED_ORIGINS`；无 Origin 的非浏览器客户端继续使用 Bearer Key。
+
+- 登录后「AI接入」页展示实际 MCP 地址、按空间 scope 过滤后的工具、Key 列表和调用记录。Key 绑定当前空间和本人，完整值只展示一次，列表显示前缀、到期时间、最后使用时间和状态。
+- `DELETE /api/api-keys/:id` 撤销后下一次调用即返回 401。轮换流程为创建新 Key、更新客户端、撤销旧 Key。
+- 写工具要求在 24 小时内使用同一 `idempotencyKey` 重试；`update_chart`/`delete_chart` 必须携带最近读取到的 `expectedRevision`，冲突返回 `REVISION_CONFLICT`。
+- 归档为可恢复操作，MCP 不提供恢复；恢复通过 Web 图表管理页。
+- SQL 图表创建、更新和执行会先校验 MCP SQL 子集、物理对象绑定和字段授权。Web 存量 CTE/JOIN/CASE 查询仍可在 Web 执行，但超出 MCP 子集的语句会被 `run_chart` 受理前拒绝。
+- 结果读取按执行时的映射版本和当前字段授权复核；映射变更或权限回收后旧结果返回 `RESULT_EXPIRED`/`FORBIDDEN`。
+
+升级已有数据库后先回填显式字段授权和映射版本：
+
+```bash
+pnpm data:backfill
+```
+
+外部客户端配置示例：
+
+```json
+{
+  "mcpServers": {
+    "datacube": {
+      "url": "https://bi.example.com/mcp",
+      "headers": { "Authorization": "Bearer <DATACUBE_API_KEY>" }
+    }
+  }
+}
+```
+
+服务支持 2026-07-28 现代协议（`server/discover`、`tools/list`、`tools/call`、`structuredContent`）与 2025-era `initialize` 兼容路径。首版不提供 OAuth 授权发现，客户端需支持自定义 Bearer 请求头。
+
 ## SSH 一键部署
 
 本地需要 Docker Engine、Buildx、Docker Compose 和 SSH。目标 Linux 主机需要 Bash、Docker、支持 `up --wait` 的 Compose，以及 `gzip`、`tar` 和 `flock`。SSH 用户须能写入部署目录并运行 Docker。
@@ -97,18 +142,20 @@ Web 由 NestJS 直接提供，Compose 只启动一个 Server 容器。容器启�
 
 ## 常用命令
 
-| 命令                             | 说明                                           |
-| -------------------------------- | ---------------------------------------------- |
-| `pnpm build`                     | 构建全部（`build:web` / `build:server`）       |
-| `pnpm lint` / `pnpm lint:fix`    | ESLint 检查 / 修复                             |
-| `pnpm type-check`                | tsc --noEmit 类型检查                          |
-| `pnpm format`                    | Prettier 格式化                                |
-| `pnpm test`                      | 运行测试                                       |
-| `pnpm prisma:migrate`            | 数据库迁移（dev）                              |
-| `pnpm prisma:seed`               | 数据库种子（用户、空间、数据集目录、内置看板） |
-| `pnpm business:sample`           | 生成本地示例业务 SQLite 库                     |
-| `pnpm prisma:studio`             | Prisma 数据浏览                                |
-| `pnpm docker:up` / `docker:down` | MySQL（可选）                                  |
+| 命令                                         | 说明                                           |
+| -------------------------------------------- | ---------------------------------------------- |
+| `pnpm build`                                 | 构建全部（`build:web` / `build:server`）       |
+| `pnpm lint` / `pnpm lint:fix`                | ESLint 检查 / 修复                             |
+| `pnpm type-check`                            | tsc --noEmit 类型检查                          |
+| `pnpm format`                                | Prettier 格式化                                |
+| `pnpm test`                                  | 运行单元测试                                   |
+| `pnpm --filter datacube-server run test:e2e` | 运行 MCP 真实 HTTP 集成测试（临时数据库）      |
+| `pnpm prisma:migrate`                        | 数据库迁移（dev）                              |
+| `pnpm prisma:seed`                           | 数据库种子（用户、空间、数据集目录、内置看板） |
+| `pnpm data:backfill`                         | 回填显式字段授权与数据集映射版本               |
+| `pnpm business:sample`                       | 生成本地示例业务 SQLite 库                     |
+| `pnpm prisma:studio`                         | Prisma 数据浏览                                |
+| `pnpm docker:up` / `docker:down`             | MySQL（可选）                                  |
 
 ## 规范
 

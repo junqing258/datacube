@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppShell } from './components/AppShell';
-import { AiAccessPage, type DemoKey } from './pages/AiAccessPage';
+import { AiAccessPage } from './pages/AiAccessPage';
 import { ChartsPage } from './pages/ChartsPage';
 import { DashboardsPage } from './pages/DashboardsPage';
 import { DataSourcesPage } from './pages/DataSourcesPage';
@@ -16,7 +16,6 @@ import ChartEditorPage from './pages/ChartEditorPage';
 
 export function App() {
   const queryClient = useQueryClient();
-  const [keys, setKeys] = useState<DemoKey[]>([]);
   // Local override keeps login/logout immediate even if the cached query is removed.
   const [override, setOverride] = useState<SessionPayload | null>();
   const session = useQuery({
@@ -93,7 +92,7 @@ export function App() {
           <Route path="/charts/:chartId/edit" element={<ChartEditorPage />} />
           <Route path="/knowledge/:topic?/:version?" element={<KnowledgePage />} />
           <Route path="/data-sources" element={<DataSourcesPage />} />
-          <Route path="/ai-access" element={<AiAccessPage keys={keys} setKeys={setKeys} />} />
+          <Route path="/ai-access" element={<AiAccessPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </AppShell>

@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Header, Post } from '@nestjs/common';
 import { ChartDataService } from './chart-data.service';
 import { CurrentSession, CurrentSpace, type RequestSession } from '../auth/session.types';
+import { sessionIdentity } from '../auth/invocation';
 
 @Controller('chart-data')
 export class ChartDataController {
@@ -19,6 +20,6 @@ export class ChartDataController {
     @CurrentSpace() spaceId: string,
     @CurrentSession() session: RequestSession,
   ) {
-    return this.chartData.read(spaceId, session.userId, session.role, body);
+    return this.chartData.read(sessionIdentity(session, spaceId), body);
   }
 }

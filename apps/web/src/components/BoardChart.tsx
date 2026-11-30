@@ -14,6 +14,7 @@ import {
 import { type ChartPoint, type CustomChart } from '../data/customCharts';
 import { DateRangeFilter } from './DateRangeFilter';
 import {
+  ChartExecutionError,
   executionDownloadUrl,
   getChart,
   runChartExecution,
@@ -22,10 +23,24 @@ import {
   type ChartSummary,
   type ExecutionResult,
 } from '../services/platform';
+import { apiFailure } from '../services/api';
 
 const SalesChart = lazy(() => import('../components/SalesChart'));
 
 const format = new Intl.NumberFormat('zh-CN').format;
+
+const invalidatingCodes = new Set([
+  'RESULT_EXPIRED',
+  'FORBIDDEN',
+  'PERMISSION_DENIED',
+  'NOT_FOUND',
+  'DATASET_NOT_FOUND',
+  'DATASET_UNAVAILABLE',
+]);
+
+function invalidates(error: unknown) {
+  return error instanceof ChartExecutionError && invalidatingCodes.has(error.code);
+}
 
 function timeOf(value?: string | null) {
   if (!value) return '—';
@@ -142,6 +157,10 @@ export function BoardChart({
     staleTime: 30_000,
   });
   const spec = detail.data?.spec;
+  const redacted = detail.data?.specRedacted === true;
+  const detailFailure = detail.isError ? apiFailure(detail.error) : undefined;
+  const detailUnavailable =
+    detailFailure?.status === 401 || detailFailure?.status === 403 || detailFailure?.status === 404;
   const scriptDraft = useMemo(() => readScriptDraft(spec), [spec]);
   const requestedWindow = (isSql ? spec?.window : scriptDraft)
     ? dashboardDates
@@ -159,7 +178,32 @@ export function BoardChart({
   const filterWindow = selectedWindow ?? defaultWindow;
 
   useEffect(() => {
-    if (!isSql || chart.archived || !detail.data) return;
+    if (!isSql || chart.archived || !detail.data) {
+      if (!chart.archived && (redacted || detailUnavailable)) {
+        active.current?.abort();
+        setSqlResult(undefined);
+        setResultRange(undefined);
+        setStatus('failed');
+        setError(
+          redacted
+            ? '查询定义因数据字段权限不足已隐藏，请刷新权限后重试。'
+            : detailFailure?.message || '图表不存在或无权访问。',
+        );
+      }
+      return;
+    }
+    if (redacted || detailUnavailable) {
+      active.current?.abort();
+      setSqlResult(undefined);
+      setResultRange(undefined);
+      setStatus('failed');
+      setError(
+        redacted
+          ? '查询定义因数据字段权限不足已隐藏，请刷新权限后重试。'
+          : detailFailure?.message || '图表不存在或无权访问。',
+      );
+      return;
+    }
     const controller = new AbortController();
     active.current = controller;
     setStatus('loading');
@@ -184,6 +228,12 @@ export function BoardChart({
         });
       } catch (failure) {
         if (controller.signal.aborted) throw failure;
+        if (invalidates(failure)) {
+          // The stored result can no longer be displayed; drop it before a
+          // fresh query, so only a new success restores the chart.
+          setSqlResult(undefined);
+          setResultRange(undefined);
+        }
         // The stored result expired or the pointer went stale; run a fresh query.
         return execute();
       }
@@ -197,14 +247,58 @@ export function BoardChart({
       })
       .catch((failure: unknown) => {
         if (controller.signal.aborted) return;
+        if (invalidates(failure)) {
+          // Access or mapping invalidated the stored result: drop every
+          // cached artefact before showing the reason.
+          active.current?.abort();
+          setSqlResult(undefined);
+          setResultRange(undefined);
+        }
         setError(failure instanceof Error ? failure.message : '查询失败。');
         setStatus('failed');
       });
     return () => controller.abort();
-  }, [chart.id, chart.archived, detail.data, isSql, nonce, rangeKey, refreshKey, requestedWindow]);
+  }, [
+    chart.id,
+    chart.archived,
+    detail.data,
+    detailFailure?.message,
+    detailUnavailable,
+    isSql,
+    nonce,
+    rangeKey,
+    redacted,
+    refreshKey,
+    requestedWindow,
+  ]);
 
   useEffect(() => {
-    if (isSql || chart.archived || !detail.data) return;
+    if (isSql || chart.archived || !detail.data) {
+      if (!chart.archived && (redacted || detailUnavailable)) {
+        active.current?.abort();
+        setJsPoints(undefined);
+        setResultRange(undefined);
+        setStatus('failed');
+        setError(
+          redacted
+            ? '图表定义因数据字段权限不足已隐藏，请刷新权限后重试。'
+            : detailFailure?.message || '图表不存在或无权访问。',
+        );
+      }
+      return;
+    }
+    if (redacted || detailUnavailable) {
+      active.current?.abort();
+      setJsPoints(undefined);
+      setResultRange(undefined);
+      setStatus('failed');
+      setError(
+        redacted
+          ? '图表定义因数据字段权限不足已隐藏，请刷新权限后重试。'
+          : detailFailure?.message || '图表不存在或无权访问。',
+      );
+      return;
+    }
     if (!scriptDraft) {
       setError('JS 图表缺少脚本配置。');
       setStatus('failed');
@@ -226,6 +320,11 @@ export function BoardChart({
       })
       .catch((failure: unknown) => {
         if (controller.signal.aborted) return;
+        if (invalidates(failure)) {
+          active.current?.abort();
+          setJsPoints(undefined);
+          setResultRange(undefined);
+        }
         setError(failure instanceof Error ? failure.message : '刷新失败。');
         setStatus('failed');
       });
@@ -234,9 +333,12 @@ export function BoardChart({
     chart.archived,
     chart.kind,
     detail.data,
+    detailFailure?.message,
+    detailUnavailable,
     isSql,
     nonce,
     rangeKey,
+    redacted,
     refreshKey,
     requestedWindow,
     scriptDraft,

@@ -1,4 +1,14 @@
-import { api } from './api';
+import { api, apiFailure } from './api';
+
+export class ChartExecutionError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+  ) {
+    super(message);
+    this.name = 'ChartExecutionError';
+  }
+}
 
 export type Cell = string | number | boolean | null;
 export type ChartKind =
@@ -48,6 +58,8 @@ export interface ChartSummary {
   kind: ChartKind;
   dataset: string;
   source: 'sql' | 'js';
+  origin?: string;
+  revision?: number;
   archived: boolean;
 }
 
@@ -55,17 +67,22 @@ export interface ChartRecord {
   id: string;
   name: string;
   createdById: string;
+  origin?: string;
   kind: ChartKind;
   dataset: string;
   display: { kind: ChartKind; dataset: string };
   source: 'sql' | 'js';
   queryVersionId: string;
+  revision: number;
+  executionRevision?: number;
   archived: boolean;
+  archivedAt?: string | null;
   referencedBy: number;
   createdAt: string;
   updatedAt: string;
   knowledge?: { topic: string; version: number }[];
   spec?: ChartSpec | null;
+  specRedacted?: boolean;
   latest: {
     executionId: string;
     status: string;
@@ -118,6 +135,7 @@ export interface ExecutionRecord {
   parameters: Record<string, Cell> | null;
   resultRef: string | null;
   resultExpiresAt: string | null;
+  resultExpired?: boolean;
   createdAt: string;
   startedAt: string | null;
   completedAt: string | null;
@@ -137,7 +155,7 @@ export interface ExecutionResult {
 export interface ChartInput {
   name: string;
   display: { kind: ChartKind; dataset: string };
-  spec: ChartSpec;
+  spec?: ChartSpec;
   bindings?: { alias: string; datasetId: string }[];
 }
 
@@ -226,7 +244,7 @@ export async function createChart(input: ChartInput) {
 
 export async function updateChart(
   id: string,
-  changes: Partial<ChartInput> & { archived?: boolean },
+  changes: Partial<ChartInput> & { archived?: boolean; expectedRevision: number },
 ) {
   const response = await api.patch<ChartRecord>(`/charts/${id}`, changes);
   return response.data;
@@ -295,15 +313,27 @@ export async function runChartExecution(
     options.signal?.throwIfAborted();
     const state = await getExecution(execution.id);
     if (state.status === 'succeeded') {
-      return {
-        ...(await getExecutionResult(execution.id)),
-        executionId: state.id,
-      };
+      try {
+        return {
+          ...(await getExecutionResult(execution.id)),
+          executionId: state.id,
+        };
+      } catch (error) {
+        const failure = apiFailure(error);
+        throw new ChartExecutionError(failure.message, failure.code);
+      }
     }
-    if (state.status === 'failed' || state.status === 'timed_out' || state.status === 'denied') {
-      throw new Error(messageFor(state.errorCode));
+    if (
+      state.status === 'failed' ||
+      state.status === 'timed_out' ||
+      state.status === 'denied' ||
+      state.status === 'cancelled'
+    ) {
+      throw new ChartExecutionError(messageFor(state.errorCode), state.errorCode ?? 'QUERY_FAILED');
     }
-    if (Date.now() > deadline) throw new Error('查询超时，请稍后重试。');
+    if (Date.now() > deadline) {
+      throw new ChartExecutionError('查询超时，请稍后重试。', 'QUERY_TIMEOUT');
+    }
     await delay(800, options.signal);
   }
 }

@@ -1,5 +1,6 @@
 import { PrismaClient, type Prisma } from '@prisma/client';
 import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { demoEmail, demoLoginConfig } from '../src/modules/auth/demo-login';
@@ -146,6 +147,77 @@ function contractOf(table: string, timeField?: string) {
   };
 }
 
+function mappingFingerprint(input: {
+  connectionId: string;
+  connectionKind: string;
+  objectKind: string;
+  objectParts: string;
+  fieldMap: string;
+  viewDefinitionFingerprint: string | null;
+}) {
+  return createHash('sha256').update(JSON.stringify(input)).digest('base64url');
+}
+
+async function seedMappingVersion(
+  spaceId: string,
+  dataset: { id: string; contract: string },
+  connection: { id: string; kind: string },
+  fields: { id: string; key: string }[],
+) {
+  const contract = JSON.parse(dataset.contract) as { table?: unknown };
+  if (typeof contract.table !== 'string') return;
+  const objectParts = JSON.stringify(contract.table.split('.'));
+  const fieldMap = JSON.stringify(
+    Object.fromEntries(
+      fields
+        .slice()
+        .sort((left, right) => left.id.localeCompare(right.id))
+        .map((field) => [field.id, field.key]),
+    ),
+  );
+  const fingerprint = mappingFingerprint({
+    connectionId: connection.id,
+    connectionKind: connection.kind,
+    objectKind: 'table',
+    objectParts,
+    fieldMap,
+    viewDefinitionFingerprint: null,
+  });
+  const active = await prisma.datasetMappingVersion.findFirst({
+    where: { spaceId, datasetId: dataset.id },
+    orderBy: { version: 'desc' },
+  });
+  if (active && active.fingerprint === fingerprint) {
+    if (
+      active.id !==
+      (await prisma.dataset.findUnique({ where: { id: dataset.id } }))?.activeMappingVersionId
+    ) {
+      await prisma.dataset.update({
+        where: { id: dataset.id },
+        data: { activeMappingVersionId: active.id },
+      });
+    }
+    return;
+  }
+  const created = await prisma.datasetMappingVersion.create({
+    data: {
+      spaceId,
+      datasetId: dataset.id,
+      version: (active?.version ?? 0) + 1,
+      connectionId: connection.id,
+      connectionKind: connection.kind,
+      objectKind: 'table',
+      objectParts,
+      fieldMap,
+      fingerprint,
+    },
+  });
+  await prisma.dataset.update({
+    where: { id: dataset.id },
+    data: { activeMappingVersionId: created.id },
+  });
+}
+
 async function seedSources(spaceId: string, userIds: string[]) {
   const connections = envJson('CHART_DATA_CONNECTIONS');
   const sources = envJson('CHART_DATA_SOURCES');
@@ -275,13 +347,41 @@ async function seedSources(spaceId: string, userIds: string[]) {
       });
     }
 
+    // Field grants are explicit allowlists. Backfill every non-sensitive
+    // field only when the member has no existing explicit list.
+    const registeredFields = await prisma.datasetField.findMany({
+      where: { spaceId, datasetId: dataset.id },
+      select: { id: true, key: true, sensitive: true },
+    });
     for (const userId of userIds) {
       await prisma.datasetGrant.upsert({
         where: { spaceId_datasetId_userId: { spaceId, datasetId: dataset.id, userId } },
         create: { spaceId, datasetId: dataset.id, userId },
         update: {},
       });
+      const existingGrants = await prisma.fieldGrant.count({
+        where: { spaceId, datasetId: dataset.id, userId },
+      });
+      if (existingGrants === 0) {
+        for (const field of registeredFields.filter((item) => !item.sensitive)) {
+          await prisma.fieldGrant.upsert({
+            where: {
+              spaceId_datasetId_userId_fieldId: {
+                spaceId,
+                datasetId: dataset.id,
+                userId,
+                fieldId: field.id,
+              },
+            },
+            create: { spaceId, datasetId: dataset.id, userId, fieldId: field.id },
+            update: {},
+          });
+        }
+      }
     }
+
+    await seedMappingVersion(spaceId, dataset, dataConnection, registeredFields);
+
     registered.set(key, {
       datasetId: dataset.id,
       name,

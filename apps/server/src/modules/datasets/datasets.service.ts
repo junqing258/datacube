@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   HttpException,
   Injectable,
   Logger,
@@ -8,6 +9,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +20,9 @@ import {
   type RowDataPacket,
 } from 'mysql2/promise';
 import { querySqlite } from './sqlite-query';
+import { analyzeSql, type SqlDependency, type SqlDialect } from './sql-analysis';
 import { PrismaService } from '../../prisma/prisma.service';
+import { type InvocationIdentity } from '../auth/invocation';
 
 export type Cell = string | number | boolean | null;
 export type QueryRow = Record<string, Cell>;
@@ -42,12 +46,27 @@ export class QueryTimeoutException extends HttpException {
   }
 }
 
+export class DatasetUnavailableException extends HttpException {
+  constructor(message = '数据集或数据连接不可用。') {
+    super({ code: 'DATASET_UNAVAILABLE', message }, 503);
+  }
+}
+
 type Connection =
   | { kind: 'postgresql'; pool: PgPool }
   | { kind: 'mysql'; pool: MySqlPool }
   | { kind: 'sqlite'; filename: string };
 
-type LoadedDataset = {
+export interface DatasetFieldView {
+  id: string;
+  key: string;
+  name: string;
+  dataType: string;
+  unit: string | null;
+  description: string | null;
+}
+
+export type LoadedDataset = {
   id: string;
   key: string;
   name: string;
@@ -55,10 +74,15 @@ type LoadedDataset = {
   kind: string;
   table: string;
   timeField?: string;
-  fields: { id: string; key: string; name: string; dataType: string; unit: string | null }[];
+  fields: DatasetFieldView[];
+  allFields: { id: string; key: string; sensitive: boolean }[];
   connectionId: string;
   connectionName: string;
   connectionKind: string;
+  mappingVersionId: string | null;
+  mappingVersion: number | null;
+  objectKind: string;
+  admin: boolean;
 };
 
 export interface DatasetSummary {
@@ -83,11 +107,27 @@ export interface DatasetDetail extends Omit<DatasetSummary, 'fields'> {
   }[];
 }
 
-const identifier = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const tableName = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$/;
-export const rowLimit = 10_000;
-export const resultLimit = 10 * 1024 * 1024;
-const timeout = 5000;
+export interface McpDatasetRecord {
+  id: string;
+  key: string;
+  name: string;
+  kind: string;
+  queryable: boolean;
+  table: string | null;
+  timeField: string | null;
+  fields: {
+    key: string;
+    name: string;
+    dataType: string;
+    unit: string | null;
+    description: string | null;
+  }[];
+}
+
+export interface SqlDependencyResult {
+  dependency: SqlDependency;
+  fieldIds: string[];
+}
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -113,63 +153,6 @@ function parseJson(text: string, label: string): unknown {
     return JSON.parse(text);
   } catch {
     throw new ServiceUnavailableException(`${label}配置无效。`);
-  }
-}
-
-/** Names introduced by a leading WITH clause; FROM/JOIN may only reference these or the dataset table. */
-function cteNames(statement: string): string[] {
-  if (!/^\s*with\b/i.test(statement)) return [];
-  const names: string[] = [];
-  let index = statement.search(/\bwith\b/i) + 4;
-  if (/\s*recursive\b/i.test(statement.slice(index, index + 12))) {
-    index = statement.slice(index).search(/recursive/i) + index + 9;
-  }
-  while (index < statement.length) {
-    const rest = statement.slice(index);
-    const start = rest.search(/[A-Za-z_]/);
-    if (start < 0) break;
-    const before = rest.slice(0, start).trim();
-    if (before && before !== ',') break;
-    const name = rest.slice(start).match(/^[A-Za-z_][A-Za-z0-9_]*/)?.[0];
-    if (!name) break;
-    names.push(name);
-    index += start + name.length;
-    const afterName = statement.slice(index);
-    if (!/^\s*(?:\([^)]*\)\s*)?as\s*\(/i.test(afterName)) break;
-    const open = afterName.search(/\(/i);
-    let depth = 0;
-    let cursor = index + open;
-    for (; cursor < statement.length; cursor++) {
-      if (statement[cursor] === '(') depth++;
-      else if (statement[cursor] === ')' && --depth === 0) break;
-    }
-    index = cursor + 1;
-  }
-  return names;
-}
-
-function assertSqlScope(dataset: LoadedDataset, statement: string) {
-  if (statement.length > 30_000) throw new BadRequestException('查询语句过长。');
-  if (/[;?]|\$\d+/.test(statement.replace(/(^--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*')/g, ''))) {
-    throw new BadRequestException('请输入一条不含分号占位符的只读查询。');
-  }
-  if (!/^\s*select\b|^\s*with\b/i.test(statement)) {
-    throw new BadRequestException('只允许 SELECT 查询。');
-  }
-  if (
-    /\b(?:attach|detach|pragma|load_extension|readfile|writefile|into\s+outfile|into\s+dumpfile)\b/i.test(
-      statement,
-    )
-  ) {
-    throw new BadRequestException('查询包含不允许的操作。');
-  }
-  const allowed = new Set(cteNames(statement));
-  const target = dataset.table.split('.').at(-1)!;
-  for (const match of statement.matchAll(/\b(?:from|join)\s+([A-Za-z_][A-Za-z0-9_.]*)/gi)) {
-    const table = match[1];
-    if (table === dataset.table || table.split('.').at(-1) === target || allowed.has(table))
-      continue;
-    throw new BadRequestException(`查询只能读取已登记的对象 ${dataset.table}。`);
   }
 }
 
@@ -202,6 +185,30 @@ export function bindQuery(
   return { sql, values };
 }
 
+const identifier = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const tableName = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$/;
+export const rowLimit = 10_000;
+export const resultLimit = 10 * 1024 * 1024;
+const timeout = 5000;
+
+function mappingFingerprint(input: {
+  connectionId: string;
+  connectionKind: string;
+  objectKind: string;
+  objectParts: string;
+  fieldMap: string;
+  viewDefinitionFingerprint: string | null;
+}) {
+  return createHash('sha256').update(JSON.stringify(input)).digest('base64url');
+}
+
+function dependencyError(code: string, message: string): never {
+  if (code === 'UNSUPPORTED_SQL_SCOPE') {
+    throw new BadRequestException({ code, message });
+  }
+  throw new BadRequestException({ code: 'INVALID_QUERY', message });
+}
+
 @Injectable()
 export class DatasetsService implements OnModuleDestroy {
   private readonly logger = new Logger(DatasetsService.name);
@@ -212,12 +219,11 @@ export class DatasetsService implements OnModuleDestroy {
     private readonly prisma: PrismaService,
   ) {}
 
-  private async load(
-    spaceId: string,
-    userId: string,
-    role: string | null,
-    datasetId: string,
-  ): Promise<LoadedDataset> {
+  private dialectOf(kind: string): SqlDialect {
+    return kind === 'mysql' || kind === 'postgresql' ? kind : 'sqlite';
+  }
+
+  private async loadRows(spaceId: string, userId: string, role: string | null, datasetId: string) {
     if (!identifier.test(datasetId)) throw new NotFoundException('数据集不存在。');
     const dataset = await this.prisma.dataset.findFirst({
       where: { spaceId, id: datasetId, disabledAt: null },
@@ -225,6 +231,7 @@ export class DatasetsService implements OnModuleDestroy {
         fields: true,
         connection: true,
         grants: { where: { userId } },
+        activeMappingVersion: true,
       },
     });
     if (!dataset || !dataset.connection || dataset.connection.disabledAt) {
@@ -232,16 +239,27 @@ export class DatasetsService implements OnModuleDestroy {
     }
     const admin = role === 'admin';
     if (!admin && !dataset.grants.length) throw new NotFoundException('数据集不存在。');
-    const fieldGrants = admin
-      ? []
-      : await this.prisma.fieldGrant.findMany({
-          where: { spaceId, datasetId, userId },
-          select: { fieldId: true },
-        });
-    const fields =
-      !admin && fieldGrants.length
-        ? dataset.fields.filter((field) => fieldGrants.some(({ fieldId }) => fieldId === field.id))
-        : dataset.fields;
+    const fieldGrants = await this.prisma.fieldGrant.findMany({
+      where: { spaceId, datasetId, userId },
+      select: { fieldId: true },
+    });
+    return { dataset, admin, fieldGrants: fieldGrants.map(({ fieldId }) => fieldId) };
+  }
+
+  private allowed(field: { id: string; sensitive: boolean }, admin: boolean, granted: Set<string>) {
+    // Field grants are an allowlist. Empty means no field access, never "all".
+    if (admin) return granted.has(field.id) || !field.sensitive;
+    return granted.has(field.id);
+  }
+
+  private async load(
+    spaceId: string,
+    userId: string,
+    role: string | null,
+    datasetId: string,
+  ): Promise<LoadedDataset> {
+    const { dataset, admin, fieldGrants } = await this.loadRows(spaceId, userId, role, datasetId);
+    const granted = new Set(fieldGrants);
     const contract = parseJson(dataset.contract, '数据集');
     if (
       !record(contract) ||
@@ -250,30 +268,69 @@ export class DatasetsService implements OnModuleDestroy {
     ) {
       throw new ServiceUnavailableException('数据集缺少有效的表或视图映射。');
     }
+    const active = dataset.activeMappingVersion;
+    let table = contract.table;
+    let objectKind = 'table';
+    let mappingVersionId: string | null = null;
+    let mappingVersion: number | null = null;
+    if (active) {
+      const expected = mappingFingerprint({
+        connectionId: active.connectionId,
+        connectionKind: active.connectionKind,
+        objectKind: active.objectKind,
+        objectParts: active.objectParts,
+        fieldMap: active.fieldMap,
+        viewDefinitionFingerprint: active.viewDefinitionFingerprint,
+      });
+      if (expected !== active.fingerprint) {
+        throw new DatasetUnavailableException('数据集映射版本校验失败，请重新发布映射。');
+      }
+      const parts = parseJson(active.objectParts, '映射版本');
+      if (!Array.isArray(parts) || parts.some((part) => typeof part !== 'string')) {
+        throw new DatasetUnavailableException('数据集映射版本无效。');
+      }
+      const bound = parts.join('.');
+      if (!tableName.test(bound)) throw new DatasetUnavailableException('数据集映射版本无效。');
+      table = bound;
+      objectKind = active.objectKind;
+      mappingVersionId = active.id;
+      mappingVersion = active.version;
+    }
+    if (active && active.connectionId !== dataset.connectionId) {
+      throw new DatasetUnavailableException('数据集连接与生效映射不一致。');
+    }
+    const fields = dataset.fields.filter((field) => this.allowed(field, admin, granted));
     return {
       id: dataset.id,
       key: dataset.key,
       name: dataset.name,
       description: dataset.description,
       kind: dataset.kind,
-      table: contract.table,
+      table,
       timeField:
         dataset.timeFieldKey && fields.some((field) => field.key === dataset.timeFieldKey)
           ? dataset.timeFieldKey
           : undefined,
-      fields: fields.map(({ id, key, name, dataType, unit }) => ({
+      fields: fields.map(({ id, key, name, dataType, unit, description }) => ({
         id,
         key,
         name,
         dataType,
         unit,
+        description,
       })),
+      allFields: dataset.fields.map(({ id, key, sensitive }) => ({ id, key, sensitive })),
       connectionId: dataset.connection.id,
       connectionName: dataset.connection.name,
       connectionKind: dataset.connection.kind,
+      mappingVersionId,
+      mappingVersion,
+      objectKind,
+      admin,
     };
   }
 
+  /** The dataset catalog available to the caller, with only permitted fields. */
   async list(spaceId: string, userId: string, role: string | null): Promise<DatasetSummary[]> {
     const admin = role === 'admin';
     const datasets = await this.prisma.dataset.findMany({
@@ -286,26 +343,37 @@ export class DatasetsService implements OnModuleDestroy {
         fields: true,
         connection: true,
         grants: { where: { userId } },
+        activeMappingVersion: true,
       },
       orderBy: { createdAt: 'asc' },
     });
-    const fieldGrants = admin
-      ? []
-      : await this.prisma.fieldGrant.findMany({
-          where: { spaceId, userId },
-          select: { datasetId: true, fieldId: true },
-        });
+    const fieldGrants = await this.prisma.fieldGrant.findMany({
+      where: { spaceId, userId },
+      select: { datasetId: true, fieldId: true },
+    });
     return datasets
       .filter(({ connection }) => connection && !connection.disabledAt)
       .map((dataset) => {
         const contract = parseJson(dataset.contract, '数据集');
-        const table = record(contract) && typeof contract.table === 'string' ? contract.table : '';
-        const allowed = fieldGrants.filter(({ datasetId }) => datasetId === dataset.id);
-        const fields = (
-          allowed.length
-            ? dataset.fields.filter((field) => allowed.some(({ fieldId }) => fieldId === field.id))
-            : dataset.fields
-        ).map(({ key }) => key);
+        const fallback =
+          record(contract) && typeof contract.table === 'string' ? contract.table : '';
+        const mappingParts =
+          dataset.activeMappingVersion &&
+          record(parseJson(dataset.activeMappingVersion.objectParts, '数据集'))
+            ? (parseJson(dataset.activeMappingVersion.objectParts, '数据集') as unknown[])
+            : [];
+        const table =
+          mappingParts.every((part) => typeof part === 'string') && mappingParts.length
+            ? (mappingParts as string[]).join('.')
+            : fallback;
+        const granted = new Set(
+          fieldGrants
+            .filter(({ datasetId }) => datasetId === dataset.id)
+            .map(({ fieldId }) => fieldId),
+        );
+        const fields = dataset.fields
+          .filter((field) => this.allowed(field, admin, granted))
+          .map(({ key }) => key);
         return {
           id: dataset.id,
           key: dataset.key,
@@ -333,31 +401,7 @@ export class DatasetsService implements OnModuleDestroy {
     role: string | null,
     datasetId: string,
   ): Promise<DatasetDetail> {
-    if (!identifier.test(datasetId)) throw new NotFoundException('数据集不存在。');
-    const dataset = await this.prisma.dataset.findFirst({
-      where: { spaceId, id: datasetId, disabledAt: null },
-      include: {
-        fields: true,
-        connection: true,
-        grants: { where: { userId } },
-      },
-    });
-    if (!dataset || !dataset.connection || dataset.connection.disabledAt) {
-      throw new NotFoundException('数据集不存在或已停用。');
-    }
-    if (role !== 'admin' && !dataset.grants.length) throw new NotFoundException('数据集不存在。');
-    const fieldGrants =
-      role === 'admin'
-        ? []
-        : await this.prisma.fieldGrant.findMany({
-            where: { spaceId, datasetId, userId },
-            select: { fieldId: true },
-          });
-    const fields = fieldGrants.length
-      ? dataset.fields.filter((field) => fieldGrants.some(({ fieldId }) => fieldId === field.id))
-      : dataset.fields;
-    const contract = parseJson(dataset.contract, '数据集');
-    const table = record(contract) && typeof contract.table === 'string' ? contract.table : '';
+    const dataset = await this.load(spaceId, userId, role, datasetId);
     return {
       id: dataset.id,
       key: dataset.key,
@@ -365,30 +409,177 @@ export class DatasetsService implements OnModuleDestroy {
       description: dataset.description ?? undefined,
       kind: dataset.kind,
       connection: {
-        id: dataset.connection.id,
-        name: dataset.connection.name,
-        kind: dataset.connection.kind,
+        id: dataset.connectionId,
+        name: dataset.connectionName,
+        kind: dataset.connectionKind,
       },
-      table,
-      fields: fields.map(({ key, name, dataType, unit, description }) => ({
+      table: dataset.table,
+      fields: dataset.fields.map(({ key, name, dataType, unit, description }) => ({
         key,
         name,
         dataType,
         unit: unit ?? undefined,
         description: description ?? undefined,
       })),
-      timeField:
-        dataset.timeFieldKey && fields.some(({ key }) => key === dataset.timeFieldKey)
-          ? dataset.timeFieldKey
-          : undefined,
+      timeField: dataset.timeField,
     };
+  }
+
+  /** Cursor-paginated catalog used by `list_datasets`. */
+  async catalog(identity: InvocationIdentity, options: { cursor?: string; limit?: number }) {
+    const limit = Math.min(Math.max(Math.trunc(options.limit ?? 20) || 20, 1), 100);
+    const decoded = decodeCursor(options.cursor);
+    if (options.cursor && !decoded) {
+      throw new BadRequestException({ code: 'INVALID_ARGUMENT', message: '游标无效。' });
+    }
+    const datasets = await this.prisma.dataset.findMany({
+      where: {
+        spaceId: identity.spaceId,
+        disabledAt: null,
+        ...(identity.role === 'admin' ? {} : { grants: { some: { userId: identity.userId } } }),
+        ...(decoded
+          ? {
+              OR: [
+                { createdAt: { gt: decoded.createdAt } },
+                { createdAt: decoded.createdAt, id: { gt: decoded.id } },
+              ],
+            }
+          : {}),
+      },
+      include: {
+        fields: true,
+        connection: true,
+        grants: { where: { userId: identity.userId } },
+        activeMappingVersion: true,
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: limit + 1,
+    });
+    const fieldGrants = await this.prisma.fieldGrant.findMany({
+      where: { spaceId: identity.spaceId, userId: identity.userId },
+      select: { datasetId: true, fieldId: true },
+    });
+    const page = datasets.slice(0, limit);
+    const records: McpDatasetRecord[] = page
+      .filter(({ connection }) => connection && !connection.disabledAt)
+      .map((dataset) => {
+        const contract = parseJson(dataset.contract, '数据集');
+        const fallback =
+          record(contract) && typeof contract.table === 'string' ? contract.table : '';
+        const active = dataset.activeMappingVersion;
+        let table = fallback;
+        if (active) {
+          const parts = parseJson(active.objectParts, '数据集');
+          if (
+            Array.isArray(parts) &&
+            parts.length &&
+            parts.every((part) => typeof part === 'string')
+          ) {
+            table = parts.join('.');
+          }
+        }
+        const granted = new Set(
+          fieldGrants
+            .filter(({ datasetId }) => datasetId === dataset.id)
+            .map(({ fieldId }) => fieldId),
+        );
+        const fields = dataset.fields
+          .filter((field) => this.allowed(field, identity.role === 'admin', granted))
+          .map(({ key, name, dataType, unit, description }) => ({
+            key,
+            name,
+            dataType,
+            unit,
+            description,
+          }));
+        return {
+          id: dataset.id,
+          key: dataset.key,
+          name: dataset.name,
+          kind: dataset.kind,
+          queryable: dataset.kind === 'table',
+          table: table || null,
+          timeField:
+            dataset.timeFieldKey && fields.some(({ key }) => key === dataset.timeFieldKey)
+              ? dataset.timeFieldKey
+              : null,
+          fields,
+        };
+      });
+    const last = page.at(-1);
+    const nextCursor =
+      datasets.length > limit && last
+        ? encodeCursor({ createdAt: last.createdAt, id: last.id })
+        : null;
+    return { datasets: records, nextCursor };
+  }
+
+  /**
+   * Analyzes a statement against the dataset binding and verifies that every
+   * referenced field is currently granted. Returns the dependency evidence used
+   * for execution provenance.
+   */
+  async authorizeSql(
+    spaceId: string,
+    userId: string,
+    role: string | null,
+    datasetId: string,
+    statement: string,
+    options: { subsetOnly?: boolean } = {},
+  ): Promise<{ dataset: LoadedDataset } & SqlDependencyResult> {
+    const dataset = await this.load(spaceId, userId, role, datasetId);
+    if (dataset.kind !== 'table') {
+      throw new ForbiddenException({
+        code: 'UNSUPPORTED_DATASET_KIND',
+        message: 'API 数据集不支持执行 SQL 查询。',
+      });
+    }
+    // Prove visibility and field access first; the MCP subset limit is reported
+    // only after permissions pass.
+    const analyzed = analyzeSql(
+      statement,
+      {
+        table: dataset.table,
+        fields: dataset.allFields.map(({ key }) => key),
+      },
+      this.dialectOf(dataset.connectionKind),
+    );
+    if (!analyzed.ok) dependencyError(analyzed.error.code, analyzed.error.message);
+    const allowedIds = new Set(dataset.fields.map(({ id }) => id));
+    const fieldIds: string[] = [];
+    for (const key of analyzed.analysis.requiredFields) {
+      const field = dataset.allFields.find((item) => item.key === key);
+      if (!field) {
+        throw new BadRequestException({ code: 'INVALID_QUERY', message: `未知字段 ${key}。` });
+      }
+      if (!allowedIds.has(field.id)) {
+        throw new ForbiddenException({
+          code: 'FORBIDDEN',
+          message: `没有读取字段 ${key} 的权限。`,
+        });
+      }
+      fieldIds.push(field.id);
+    }
+    if (options.subsetOnly) {
+      const subset = analyzeSql(
+        statement,
+        {
+          table: dataset.table,
+          fields: dataset.allFields.map(({ key }) => key),
+          subsetOnly: true,
+        },
+        this.dialectOf(dataset.connectionKind),
+      );
+      if (!subset.ok) dependencyError(subset.error.code, subset.error.message);
+    }
+    return { dataset, dependency: analyzed.analysis.dependency, fieldIds };
   }
 
   private async connection(connectionId: string): Promise<Connection> {
     const stored = await this.prisma.dataConnection.findFirst({
       where: { id: connectionId, disabledAt: null },
     });
-    if (!stored) throw new ServiceUnavailableException('数据连接不存在或已停用。');
+    if (!stored) throw new DatasetUnavailableException('数据连接不存在或已停用。');
     const cacheKey = `${stored.id}:${stored.updatedAt.getTime()}`;
     const cached = this.connections.get(stored.id);
     if (cached?.key === cacheKey) return cached.connection;
@@ -453,7 +644,7 @@ export class DatasetsService implements OnModuleDestroy {
         }
       }
     } catch {
-      throw new ServiceUnavailableException('该数据连接的凭据或配置无效。');
+      throw new DatasetUnavailableException('该数据连接的凭据或配置无效。');
     }
     const previous = this.connections.get(stored.id);
     if (previous && previous.connection.kind !== 'sqlite' && previous.connection !== connection) {
@@ -464,20 +655,20 @@ export class DatasetsService implements OnModuleDestroy {
   }
 
   private resolveSecret(secretRef: string | null) {
-    if (!secretRef) throw new ServiceUnavailableException('数据连接缺少凭据引用。');
+    if (!secretRef) throw new DatasetUnavailableException('数据连接缺少凭据引用。');
     if (secretRef.startsWith('env:')) {
       const value = this.config.get<string>(secretRef.slice(4));
-      if (!value) throw new ServiceUnavailableException('数据连接凭据未配置。');
+      if (!value) throw new DatasetUnavailableException('数据连接凭据未配置。');
       return value;
     }
     if (secretRef.startsWith('connections:')) {
       const raw: unknown = JSON.parse(this.config.get<string>('CHART_DATA_CONNECTIONS') || '{}');
       const key = secretRef.slice('connections:'.length);
       const value = record(raw) ? raw[key] : undefined;
-      if (typeof value !== 'string') throw new ServiceUnavailableException('数据连接凭据未配置。');
+      if (typeof value !== 'string') throw new DatasetUnavailableException('数据连接凭据未配置。');
       return value;
     }
-    throw new ServiceUnavailableException('数据连接凭据引用无效。');
+    throw new DatasetUnavailableException('数据连接凭据引用无效。');
   }
 
   private async run(
@@ -533,12 +724,17 @@ export class DatasetsService implements OnModuleDestroy {
       }
     } catch (error) {
       if (error instanceof HttpException) throw error;
-      const message = error instanceof Error ? error.message : String(error);
+      // Log a stable classification only: never SQL, parameters, results or driver messages.
+      const message = error instanceof Error ? error.message : '';
+      const classification = /timeout|超时/i.test(message) ? 'QUERY_TIMEOUT' : 'QUERY_FAILED';
       this.logger.error(
-        `数据库查询失败 (${connection.kind})：${message}`,
-        error instanceof Error ? error.stack : undefined,
+        JSON.stringify({
+          event: 'dataset.query.failed',
+          connectionKind: connection.kind,
+          classification,
+        }),
       );
-      if (/timeout|超时/i.test(message)) throw new QueryTimeoutException();
+      if (classification === 'QUERY_TIMEOUT') throw new QueryTimeoutException();
       throw new QueryFailedException();
     }
     if (raw.length > limit) throw new ResultTooLargeException();
@@ -570,30 +766,47 @@ export class DatasetsService implements OnModuleDestroy {
 
   /** Executes a saved, parameterized SQL statement against one dataset. */
   async executeSql(
-    spaceId: string,
-    userId: string,
-    role: string | null,
+    identity: InvocationIdentity,
     datasetId: string,
     query: string,
     params: Record<string, Cell>,
+    options: { subsetOnly?: boolean } = {},
   ) {
-    const dataset = await this.load(spaceId, userId, role, datasetId);
+    const authorized = await this.authorizeSql(
+      identity.spaceId,
+      identity.userId,
+      identity.role,
+      datasetId,
+      query,
+      options,
+    );
+    const { dataset } = authorized;
+    if (!dataset.mappingVersionId) {
+      throw new DatasetUnavailableException('数据集缺少生效的映射版本，请发布映射后重试。');
+    }
     const statement = query.trim().replace(/;$/, '');
-    assertSqlScope(dataset, statement);
     const connection = await this.connection(dataset.connectionId);
     const { sql, values } = bindQuery(statement, params, connection.kind === 'postgresql');
     const result = await this.run(connection, sql, values, rowLimit);
-    return { ...result, dataset };
+    return {
+      ...result,
+      dataset,
+      dependency: authorized.dependency,
+      fieldIds: authorized.fieldIds,
+    };
   }
 
   /** Runs a structured dataset read for browser-side JS chart transforms. */
-  async read(spaceId: string, userId: string, role: string | null, body: unknown) {
+  async read(identity: InvocationIdentity, body: unknown) {
     if (!record(body) || typeof body.dataset !== 'string') {
       throw new BadRequestException('请指定数据集。');
     }
-    const dataset = await this.load(spaceId, userId, role, body.dataset);
-    const connection = await this.connection(dataset.connectionId);
-    const visible = dataset.fields.map(({ key }) => key);
+    const visible = await this.load(identity.spaceId, identity.userId, identity.role, body.dataset);
+    const connection = await this.connection(visible.connectionId);
+    const allowedKeys = visible.fields.map(({ key }) => key);
+    if (!allowedKeys.length) {
+      throw new ForbiddenException({ code: 'FORBIDDEN', message: '没有读取该数据集字段的权限。' });
+    }
     const fields = body.fields;
     if (
       fields !== undefined &&
@@ -601,7 +814,7 @@ export class DatasetsService implements OnModuleDestroy {
         !fields.length ||
         fields.some((field) => typeof field !== 'string' || !identifier.test(field)) ||
         new Set(fields).size !== fields.length ||
-        fields.some((field) => !visible.includes(field)))
+        fields.some((field) => !allowedKeys.includes(field)))
     ) {
       throw new BadRequestException('查询字段须已登记且已授权。');
     }
@@ -611,8 +824,8 @@ export class DatasetsService implements OnModuleDestroy {
       values.push(value);
       return connection.kind === 'postgresql' ? `$${values.length}` : '?';
     };
-    const projection = (fields as string[] | undefined) ?? visible.slice(0, 40);
-    const table = dataset.table.split('.').map(quote).join('.');
+    const projection = (fields as string[] | undefined) ?? allowedKeys.slice(0, 40);
+    const table = visible.table.split('.').map(quote).join('.');
     const conditions: string[] = [];
     let sql: string;
 
@@ -620,7 +833,7 @@ export class DatasetsService implements OnModuleDestroy {
       if (body.window !== undefined) {
         const { window } = body;
         if (
-          !dataset.timeField ||
+          !visible.timeField ||
           !record(window) ||
           !date(window.startDay) ||
           !date(window.endDay) ||
@@ -629,8 +842,8 @@ export class DatasetsService implements OnModuleDestroy {
           throw new BadRequestException('请选择有日期字段的数据集并提交有效日期窗口。');
         }
         conditions.push(
-          `${quote(dataset.timeField)} >= ${bind(window.startDay)}`,
-          `${quote(dataset.timeField)} < ${bind(window.endDay)}`,
+          `${quote(visible.timeField)} >= ${bind(window.startDay)}`,
+          `${quote(visible.timeField)} < ${bind(window.endDay)}`,
         );
       }
       const filters = body.filters ?? [];
@@ -641,7 +854,7 @@ export class DatasetsService implements OnModuleDestroy {
         if (
           !record(filter) ||
           typeof filter.field !== 'string' ||
-          !visible.includes(filter.field) ||
+          !allowedKeys.includes(filter.field) ||
           !Array.isArray(filter.values) ||
           !filter.values.length ||
           filter.values.length > 100 ||
@@ -658,8 +871,14 @@ export class DatasetsService implements OnModuleDestroy {
       if (Object.values(params).some((value) => !cell(value))) {
         throw new BadRequestException('SQL 参数须为文本、数值、布尔值或空值。');
       }
+      const authorized = await this.authorizeSql(
+        identity.spaceId,
+        identity.userId,
+        identity.role,
+        visible.id,
+        body.query,
+      );
       const statement = body.query.trim().replace(/;$/, '');
-      assertSqlScope(dataset, statement);
       const bound = bindQuery(
         statement,
         params as Record<string, Cell>,
@@ -667,6 +886,7 @@ export class DatasetsService implements OnModuleDestroy {
       );
       sql = bound.sql;
       values.push(...bound.values);
+      void authorized;
     } else {
       throw new BadRequestException('查询方式无效。');
     }
@@ -686,11 +906,112 @@ export class DatasetsService implements OnModuleDestroy {
     };
   }
 
+  /**
+   * Re-reads the mapping snapshot and grants captured by an execution.
+   * `expired` means the stored evidence can no longer be trusted and the
+   * result must be re-run; `forbidden`/`not_found` describe current access.
+   */
+  async validateProvenance(
+    identity: InvocationIdentity,
+    provenance: string | null,
+  ): Promise<
+    | { ok: true; provenance: Record<string, unknown> }
+    | { ok: false; reason: 'expired' | 'forbidden' | 'not_found' }
+  > {
+    if (!provenance) return { ok: false, reason: 'expired' };
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(provenance);
+    } catch {
+      return { ok: false, reason: 'expired' };
+    }
+    if (!record(parsed) || parsed.schemaVersion !== 1 || !Array.isArray(parsed.sources)) {
+      return { ok: false, reason: 'expired' };
+    }
+    const sources = parsed.sources;
+    if (!sources.length) return { ok: false, reason: 'expired' };
+    for (const source of sources) {
+      if (!record(source) || typeof source.datasetId !== 'string') {
+        return { ok: false, reason: 'expired' };
+      }
+      if (typeof source.mappingVersionId !== 'string') return { ok: false, reason: 'expired' };
+      const mappingVersionId = source.mappingVersionId;
+      const fieldIds = Array.isArray(source.fieldIds) ? source.fieldIds : [];
+      const dataset = await this.prisma.dataset.findFirst({
+        where: { spaceId: identity.spaceId, id: source.datasetId },
+        include: {
+          fields: true,
+          connection: true,
+          grants: { where: { userId: identity.userId } },
+          activeMappingVersion: true,
+        },
+      });
+      if (!dataset) return { ok: false, reason: 'not_found' };
+      const admin = identity.role === 'admin';
+      if (!admin && !dataset.grants.length) return { ok: false, reason: 'not_found' };
+      if (!dataset.connection || dataset.connection.disabledAt) {
+        return { ok: false, reason: 'expired' };
+      }
+      if (dataset.activeMappingVersionId !== mappingVersionId) {
+        return { ok: false, reason: 'expired' };
+      }
+      const granted = await this.prisma.fieldGrant.findMany({
+        where: { spaceId: identity.spaceId, datasetId: source.datasetId, userId: identity.userId },
+        select: { fieldId: true },
+      });
+      const grantedIds = new Set(granted.map(({ fieldId }) => fieldId));
+      for (const fieldId of fieldIds) {
+        const field = dataset.fields.find((item) => item.id === fieldId);
+        if (!field) return { ok: false, reason: 'expired' };
+        if (!this.allowed(field, admin, grantedIds)) return { ok: false, reason: 'forbidden' };
+      }
+    }
+    return { ok: true, provenance: parsed as Record<string, unknown> };
+  }
+
+  /** Proves field-level access for fields referenced by a chart SQL spec. */
+  async authorizeSpec(
+    identity: InvocationIdentity,
+    datasetId: string,
+    sql: string,
+    options: { subsetOnly?: boolean } = {},
+  ) {
+    return this.authorizeSql(
+      identity.spaceId,
+      identity.userId,
+      identity.role,
+      datasetId,
+      sql,
+      options,
+    );
+  }
+
   async onModuleDestroy() {
     await Promise.all(
       [...this.connections.values()].map(({ connection }) =>
         connection.kind === 'sqlite' ? undefined : connection.pool.end(),
       ),
     );
+  }
+}
+
+function encodeCursor(value: { createdAt: Date; id: string }) {
+  return Buffer.from(
+    JSON.stringify({ t: value.createdAt.toISOString(), i: value.id }),
+    'utf8',
+  ).toString('base64url');
+}
+
+function decodeCursor(value: string | undefined) {
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as unknown;
+    if (!record(parsed) || typeof parsed.t !== 'string' || typeof parsed.i !== 'string')
+      return null;
+    const createdAt = new Date(parsed.t);
+    if (!Number.isFinite(createdAt.getTime())) return null;
+    return { createdAt, id: parsed.i };
+  } catch {
+    return null;
   }
 }

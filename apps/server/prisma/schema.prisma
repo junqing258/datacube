@@ -71,6 +71,7 @@ model SpaceMember {
   executions      QueryExecution[]
   auditEvents     AuditEvent[]
   mutations       IdempotentMutation[]
+  runChartMutations RunChartIdempotency[]
 
   @@id([spaceId, userId])
   @@index([userId])
@@ -122,6 +123,9 @@ model Dataset {
   joinsTo        DatasetJoin[]          @relation("JoinTo")
   snapshots      DatasetSnapshot[]
   activeSnapshot ActiveDatasetSnapshot?
+  mappingVersions DatasetMappingVersion[] @relation("DatasetMappingVersions")
+  activeMappingVersion DatasetMappingVersion? @relation("DatasetActiveMapping", fields: [spaceId, id, activeMappingVersionId], references: [spaceId, datasetId, id])
+  activeMappingVersionId String?
 
   @@unique([spaceId, id])
   @@unique([spaceId, connectionId, id])
@@ -289,6 +293,8 @@ model Chart {
   origin      String    @default("web") // web | api | mcp
   name        String
   display     String // JSON, chart type and display settings
+  revision    Int       @default(1)
+  executionRevision Int @default(1)
   archivedAt  DateTime?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
@@ -404,6 +410,7 @@ model ApiKey {
   scopes      ApiKeyScope[]
   executions  QueryExecution[]
   auditEvents AuditEvent[]
+  runChartMutations RunChartIdempotency[]
 
   @@unique([spaceId, userId, id])
   @@index([spaceId, userId, createdAt])
@@ -434,6 +441,10 @@ model QueryExecution {
   rowCount        Int?
   truncated       Boolean   @default(false)
   errorCode       String?
+  deadlineAt      DateTime?
+  claimToken      String?   @unique
+  acceptedDisplayKind String?
+  acceptedExecutionRevision Int?
   createdAt       DateTime  @default(now())
   startedAt       DateTime?
   completedAt     DateTime?
@@ -444,9 +455,11 @@ model QueryExecution {
   apiKey        ApiKey?             @relation(fields: [spaceId, userId, apiKeyId], references: [spaceId, userId, id], onDelete: Restrict)
   result        QueryResult?
   latestResults ChartLatestResult[]
+  runChartMutations RunChartIdempotency[]
 
   @@unique([spaceId, id])
   @@index([status, createdAt])
+  @@index([status, deadlineAt])
   @@index([spaceId, queryId, createdAt])
   @@index([spaceId, chartId, createdAt])
   @@index([spaceId, userId, apiKeyId, createdAt])
@@ -500,6 +513,8 @@ model AuditEvent {
   targetType String?
   targetId   String?
   status     String
+  requestId  String?
+  errorCode  String?
   durationMs Int?
   details    String? // JSON, sanitized scope and event metadata
   createdAt  DateTime @default(now())
@@ -525,4 +540,67 @@ model IdempotentMutation {
 
   @@id([spaceId, userId, operation, key])
   @@index([expiresAt])
+}
+
+// Run idempotency is scoped per API key so two keys of one user retry independently.
+model RunChartIdempotency {
+  spaceId     String
+  userId      String
+  apiKeyId    String
+  key         String
+  requestHash String
+  executionId String
+  createdAt   DateTime @default(now())
+  expiresAt   DateTime
+
+  member    SpaceMember     @relation(fields: [spaceId, userId], references: [spaceId, userId], onDelete: Cascade)
+  apiKey    ApiKey          @relation(fields: [spaceId, userId, apiKeyId], references: [spaceId, userId, id], onDelete: Cascade)
+  execution QueryExecution  @relation(fields: [spaceId, executionId], references: [spaceId, id], onDelete: Cascade)
+
+  @@id([spaceId, userId, apiKeyId, key])
+  @@index([expiresAt])
+}
+
+// Immutable physical mapping snapshot for a dataset. Runtime reads must bind to one.
+model DatasetMappingVersion {
+  id          String   @id @default(cuid())
+  spaceId     String
+  datasetId   String
+  version     Int
+  connectionId String
+  connectionKind String
+  objectKind  String   // table | view
+  objectParts String   // JSON array of qualified name parts
+  fieldMap    String   // JSON, DatasetField.id -> physical column
+  fingerprint String
+  viewDefinitionFingerprint String?
+  reviewedBy  String?
+  reviewedAt  DateTime?
+  createdAt   DateTime @default(now())
+
+  dataset          Dataset @relation("DatasetMappingVersions", fields: [spaceId, datasetId], references: [spaceId, id], onDelete: Restrict)
+  activeFor        Dataset[] @relation("DatasetActiveMapping")
+  viewDependencies ViewDependency[] @relation("ViewMappingDependencies")
+  baseDependencies ViewDependency[] @relation("BaseMappingDependencies")
+
+  @@unique([spaceId, datasetId, id])
+  @@unique([spaceId, datasetId, version])
+  @@index([spaceId, datasetId])
+}
+
+// Reviewed dependency edges for registered views.
+model ViewDependency {
+  id                   String  @id @default(cuid())
+  spaceId              String
+  viewMappingVersionId String
+  scope                String // output | rows
+  outputFieldId        String?
+  baseMappingVersionId String
+  baseFieldId          String
+
+  viewMappingVersion DatasetMappingVersion @relation("ViewMappingDependencies", fields: [viewMappingVersionId], references: [id], onDelete: Cascade)
+  baseMappingVersion DatasetMappingVersion @relation("BaseMappingDependencies", fields: [baseMappingVersionId], references: [id], onDelete: Restrict)
+
+  @@index([viewMappingVersionId])
+  @@index([baseMappingVersionId])
 }

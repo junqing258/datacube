@@ -11,7 +11,12 @@ import {
   validateTransform,
 } from '../data/chartDefinition';
 import { runChartScript, type ScriptDraft } from '../data/chartScript';
-import { chartInput, validateChartPoints, type CustomChart } from '../data/customCharts';
+import {
+  chartInput,
+  chartKinds,
+  validateChartPoints,
+  type CustomChart,
+} from '../data/customCharts';
 import { apiMessage } from '../services/api';
 import { listChartDataSources, type ChartDataSource } from '../services/chartData';
 import {
@@ -19,6 +24,7 @@ import {
   getChart,
   updateChart,
   type ChartInput,
+  type ChartKind,
   type ChartRecord,
   type ChartSpec,
 } from '../services/platform';
@@ -79,30 +85,59 @@ function toEditorChart(record: ChartRecord): CustomChart {
   return base;
 }
 
-function toChartInput(chart: CustomChart): ChartInput {
+function toChartInput(chart: CustomChart, original?: ChartSpec | null): ChartInput {
   if (!chart.definition) throw new Error('缺少图表定义。');
   const definition = parseChartDefinition(chart.definition);
+  const base: ChartInput = {
+    name: definition.name,
+    display: { kind: definition.kind, dataset: definition.dataset },
+  };
   if (definition.source === 'sql') {
     const sql = chart.codeSource?.code ?? '';
     if (!sql.trim()) throw new Error('请填写查询语句。');
+    const datasetId = definition.dataSource;
+    const changed =
+      !original ||
+      original.source !== 'sql' ||
+      original.sql !== sql ||
+      original.datasetId !== datasetId;
+    if (!changed) return base;
     const window = /:\s*startDay/.test(sql) && /:\s*endDay/.test(sql) ? { days: 30 } : undefined;
-    const spec: ChartSpec = {
-      source: 'sql',
-      datasetId: definition.dataSource,
-      sql,
-      ...(window ? { window } : {}),
-    };
+    // Preserve unchanged parameter declarations, mapping and date window when
+    // only the SQL body changed. If the saved config no longer fits the new
+    // SQL, the server rejects it and the user can correct the draft.
+    const preserved =
+      original?.source === 'sql'
+        ? {
+            ...(original.parameters ? { parameters: original.parameters } : {}),
+            ...(original.window ? { window: original.window } : {}),
+            ...(original.mapping ? { mapping: original.mapping } : {}),
+          }
+        : window
+          ? { window }
+          : {};
+    const spec: ChartSpec = { source: 'sql', datasetId, sql, ...preserved };
     return {
-      name: definition.name,
-      display: { kind: definition.kind, dataset: definition.dataset },
+      ...base,
       spec,
-      bindings: [{ alias: 'result', datasetId: definition.dataSource }],
+      bindings: [{ alias: 'result', datasetId }],
     };
   }
   const draft = chart.script?.draft;
   if (!draft?.etl) throw new Error('JS 图表须使用当前的 extract / transform 脚本配置。');
   const datasetId = draft.etl.config.extract.bindings[0]?.dataset;
   if (!datasetId) throw new Error('JS 图表至少需要一个数据绑定。');
+  const unchanged =
+    original?.source === 'js' &&
+    original.definition === chart.definition &&
+    original.scripts?.extract === draft.etl.code &&
+    original.scripts?.js === draft.code &&
+    original.refresh?.previewWindow?.startDay === draft.previewWindow?.startDay &&
+    original.refresh?.previewWindow?.endDay === draft.previewWindow?.endDay &&
+    original.refresh?.refreshWindow?.startDay === draft.refreshWindow?.startDay &&
+    original.refresh?.refreshWindow?.endDay === draft.refreshWindow?.endDay &&
+    original.refresh?.intervalMinutes === draft.intervalMinutes;
+  if (unchanged) return base;
   const spec: ChartSpec = {
     source: 'js',
     datasetId,
@@ -118,12 +153,7 @@ function toChartInput(chart: CustomChart): ChartInput {
     alias,
     datasetId: dataset,
   }));
-  return {
-    name: definition.name,
-    display: { kind: definition.kind, dataset: definition.dataset },
-    spec,
-    bindings,
-  };
+  return { ...base, spec, bindings };
 }
 
 export default function ChartEditorPage() {
@@ -137,15 +167,19 @@ export default function ChartEditorPage() {
     queryFn: () => getChart(chartId!),
     enabled: Boolean(chartId),
   });
+  // The draft keeps the revision it was loaded with, even when the query
+  // refetches in the background after an external write.
+  const baseRevision = useRef<number>();
+  if (detail.data && baseRevision.current === undefined) {
+    baseRevision.current = detail.data.revision;
+  }
 
   const save = useMutation({
-    mutationFn: (input: ChartInput) =>
+    mutationFn: ({ input }: { input: ChartInput }) =>
       chartId
         ? updateChart(chartId, {
-            name: input.name,
-            display: input.display,
-            spec: input.spec,
-            bindings: input.bindings,
+            ...input,
+            expectedRevision: baseRevision.current ?? detail.data?.revision ?? 1,
           })
         : createChart(input),
     onSuccess: () => {
@@ -161,6 +195,7 @@ export default function ChartEditorPage() {
   });
 
   const editingChart = detail.data ? toEditorChart(detail.data) : undefined;
+  const redacted = detail.data?.specRedacted === true;
 
   return (
     <div className="dc-chart-editor grid gap-4">
@@ -181,23 +216,101 @@ export default function ChartEditorPage() {
                 {error}
               </p>
             )}
-            <ChartEditor
-              key={chartId ?? 'new'}
-              editingChart={editingChart}
-              busy={save.isPending}
-              onSave={(updated) => {
-                setError('');
-                try {
-                  save.mutate(toChartInput(updated));
-                } catch (failure) {
-                  setError(failure instanceof Error ? failure.message : '保存失败。');
-                }
-              }}
-            />
+            {chartId && detail.data && redacted ? (
+              <RedactedChartPanel
+                chart={detail.data}
+                busy={save.isPending}
+                onSave={(input) => {
+                  setError('');
+                  save.mutate({ input });
+                }}
+              />
+            ) : (
+              <ChartEditor
+                key={`${chartId ?? 'new'}-${redacted ? 'redacted' : 'full'}`}
+                editingChart={editingChart}
+                busy={save.isPending}
+                onSave={(updated) => {
+                  setError('');
+                  try {
+                    save.mutate({
+                      input: toChartInput(updated, detail.data?.spec),
+                    });
+                  } catch (failure) {
+                    setError(failure instanceof Error ? failure.message : '保存失败。');
+                  }
+                }}
+              />
+            )}
           </>
         )}
       </section>
     </div>
+  );
+}
+
+function RedactedChartPanel({
+  chart,
+  busy,
+  onSave,
+}: {
+  chart: ChartRecord;
+  busy: boolean;
+  onSave: (input: ChartInput) => void;
+}) {
+  const [name, setName] = useState(chart.name);
+  const [kind, setKind] = useState<ChartKind>(chart.kind);
+  const [dataset, setDataset] = useState(chart.dataset);
+  return (
+    <form
+      className="grid gap-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSave({
+          name: name.trim() || chart.name,
+          display: { kind, dataset: dataset.trim() || chart.dataset },
+        });
+      }}
+    >
+      <p role="status" className="rounded-input bg-surface-soft p-3 text-sm text-muted">
+        查询定义因数据字段权限不足已隐藏。你仍可修改图表名称和展示配置；查询版本保持不变。
+      </p>
+      <label className="dc-field">
+        图表名称
+        <input
+          className="dc-control"
+          value={name}
+          maxLength={80}
+          onChange={(event) => setName(event.target.value)}
+        />
+      </label>
+      <label className="dc-field">
+        展示类型
+        <select
+          className="dc-control"
+          value={kind}
+          onChange={(event) => setKind(event.target.value as ChartKind)}
+        >
+          {Object.entries(chartKinds).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="dc-field">
+        数据集名称
+        <input
+          className="dc-control"
+          value={dataset}
+          maxLength={120}
+          onChange={(event) => setDataset(event.target.value)}
+        />
+      </label>
+      <button className="dc-btn dc-btn-primary justify-self-start" disabled={busy}>
+        {busy ? '保存中…' : '保存名称与展示'}
+      </button>
+    </form>
   );
 }
 

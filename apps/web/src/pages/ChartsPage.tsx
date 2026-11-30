@@ -27,7 +27,7 @@ export function ChartsPage() {
 
   const archive = useMutation({
     mutationFn: ({ chart, archived }: { chart: ChartRecord; archived: boolean }) =>
-      updateChart(chart.id, { archived }),
+      updateChart(chart.id, { archived, expectedRevision: chart.revision }),
     onSuccess: (_updated, variables) => {
       void queryClient.invalidateQueries({ queryKey: ['charts'] });
       void queryClient.invalidateQueries({ queryKey: ['dashboards'] });

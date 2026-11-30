@@ -5,15 +5,26 @@ import { ConfigService } from '@nestjs/config';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import cookieParser from 'cookie-parser';
+import express from 'express';
 import { join } from 'node:path';
 import { AppModule } from './app.module';
+import { McpHttpService } from './modules/mcp/mcp-http.service';
 
 async function bootstrap() {
-  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  // MCP owns its own body parsing and must stay outside Nest's global prefix,
+  // body parser and SessionGuard. Nest's API routes get explicit parsers below.
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { bodyParser: false });
 
   const configService = app.get(ConfigService);
   const port = configService.get<number>('PORT', 3001);
   const apiPrefix = configService.get<string>('API_PREFIX', 'api');
+
+  const server = app.getHttpAdapter().getInstance();
+  const mcp = app.get(McpHttpService);
+  server.all('/mcp', mcp.middleware());
+
+  app.use(express.json({ limit: '10mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
   app.setGlobalPrefix(apiPrefix);
   app.use(cookieParser());
