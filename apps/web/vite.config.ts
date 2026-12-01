@@ -27,11 +27,13 @@ export default defineConfig(({ command }) => ({
     },
   },
   server: {
+    host: '0.0.0.0',
     port: 5173,
     proxy: {
       '/api': {
         target: `http://localhost:${command === 'serve' ? getApiPort() : '3001'}`,
-        changeOrigin: true,
+        // Keep the browser-facing Host for the API's same-origin write check.
+        changeOrigin: false,
       },
     },
   },

@@ -85,7 +85,7 @@ export function createApiKey(input: { name: string; scopes: string[]; expiresInD
     .then((response) => response.data);
 }
 
-export function revokeApiKey(id: string) {
+export function deleteApiKey(id: string) {
   return api
     .delete<ApiKeyRecord>(`/api-keys/${encodeURIComponent(id)}`)
     .then((response) => response.data);

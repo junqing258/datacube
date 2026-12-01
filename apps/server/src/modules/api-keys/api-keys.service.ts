@@ -99,7 +99,7 @@ export class ApiKeysService {
 
   async list(identity: InvocationIdentity): Promise<ApiKeyView[]> {
     const keys = await this.prisma.apiKey.findMany({
-      where: { spaceId: identity.spaceId, userId: identity.userId },
+      where: { spaceId: identity.spaceId, userId: identity.userId, revokedAt: null },
       include: { scopes: true },
       orderBy: { createdAt: 'desc' },
     });
@@ -194,20 +194,18 @@ export class ApiKeysService {
     };
   }
 
-  async revoke(identity: InvocationIdentity, id: string) {
+  async delete(identity: InvocationIdentity, id: string) {
+    const where = { spaceId: identity.spaceId, userId: identity.userId, id };
+    // Keep the row for audit and query history. The timestamp also invalidates the key.
+    await this.prisma.apiKey.updateMany({
+      where: { ...where, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
     const key = await this.prisma.apiKey.findFirst({
-      where: { spaceId: identity.spaceId, userId: identity.userId, id },
+      where,
       include: { scopes: true },
     });
     if (!key) throw new NotFoundException('API Key 不存在。');
-    if (!key.revokedAt) {
-      const revoked = await this.prisma.apiKey.update({
-        where: { id: key.id },
-        data: { revokedAt: new Date() },
-        include: { scopes: true },
-      });
-      return this.view(revoked);
-    }
     return this.view(key);
   }
 

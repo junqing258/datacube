@@ -12,6 +12,7 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { McpHttpService } from '../src/modules/mcp/mcp-http.service';
 import { digestToken } from '../src/modules/auth/password';
+import { SESSION_COOKIE } from '../src/modules/auth/session.types';
 
 function fingerprint(input: {
   connectionId: string;
@@ -243,5 +244,54 @@ describe('MCP HTTP entry (e2e)', () => {
     expect(response.headers['access-control-allow-origin']).toBe('http://allowed.example');
     expect(response.headers['access-control-allow-methods']).toBe('POST, OPTIONS');
     expect(response.headers['access-control-allow-credentials']).toBeUndefined();
+  });
+
+  it('removes a deleted key from the list, rejects its token, and preserves its calls', async () => {
+    const owner = await prisma.apiKey.findUniqueOrThrow({
+      where: { digest: digestToken(token) },
+      select: { spaceId: true, userId: true },
+    });
+    const sessionToken = 'e2e-delete-key-session';
+    await prisma.session.create({
+      data: {
+        ...owner,
+        digest: digestToken(sessionToken),
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    });
+    const api = request(app.getHttpServer());
+    const cookie = `${SESSION_COOKIE}=${sessionToken}`;
+    const created = await api
+      .post('/api/api-keys')
+      .set('Cookie', cookie)
+      .send({ name: 'Key to delete', scopes: ['dataset:read'] })
+      .expect(201);
+    const { id, name, prefix } = created.body.record;
+    const call = () =>
+      api
+        .post('/mcp')
+        .set('Accept', 'application/json, text/event-stream')
+        .set('Authorization', `Bearer ${created.body.key}`)
+        .send({
+          jsonrpc: '2.0',
+          id: 5,
+          method: 'tools/call',
+          params: { name: 'list_datasets', arguments: { limit: 1 } },
+        });
+
+    await call().expect(200);
+    const before = await api.get('/api/api-keys').set('Cookie', cookie).expect(200);
+    expect(before.body).toContainEqual(expect.objectContaining({ id }));
+
+    await api.delete(`/api/api-keys/${id}`).set('Cookie', cookie).expect(200);
+    await api.delete(`/api/api-keys/${id}`).set('Cookie', cookie).expect(200);
+    const after = await api.get('/api/api-keys').set('Cookie', cookie).expect(200);
+    expect(after.body).not.toContainEqual(expect.objectContaining({ id }));
+    await call().expect(401);
+
+    const audit = await api.get('/api/ai-access/calls').set('Cookie', cookie).expect(200);
+    expect(audit.body.items).toContainEqual(
+      expect.objectContaining({ keyId: id, keyName: name, keyPrefix: prefix }),
+    );
   });
 });

@@ -5,13 +5,14 @@ import { DataTable, Dialog, PageHeading, Pagination } from '../components/PagePa
 import { apiMessage } from '../services/api';
 import {
   createApiKey,
+  deleteApiKey,
   getAiAccess,
   getAiCalls,
   listApiKeys,
-  revokeApiKey,
   type AiTool,
   type ApiKeyRecord,
 } from '../services/aiAccess';
+import { copyText } from '../services/clipboard';
 
 function timeOf(value: string | null) {
   if (!value) return '—';
@@ -23,7 +24,7 @@ function timeOf(value: string | null) {
 }
 
 function statusOf(key: ApiKeyRecord) {
-  if (key.status === 'revoked') return '已撤销';
+  if (key.status === 'revoked') return '已删除';
   if (key.status === 'expired') return '已过期';
   return '有效';
 }
@@ -121,7 +122,9 @@ export function AiAccessPage() {
   const [dialog, setDialog] = useState<'create' | 'key'>();
   const [copyStatus, setCopyStatus] = useState('');
   const [configCopyStatus, setConfigCopyStatus] = useState('');
-  const [createdKey, setCreatedKey] = useState('');
+  const [createdKeys, setCreatedKeys] = useState<Record<string, string>>({});
+  const [displayedKey, setDisplayedKey] = useState('');
+  const [listCopyStatus, setListCopyStatus] = useState('');
   const [name, setName] = useState('');
   const [expiresInDays, setExpiresInDays] = useState(90);
   const [selectedScopes, setSelectedScopes] = useState<string[]>([]);
@@ -144,19 +147,16 @@ export function AiAccessPage() {
     show('create');
   }
 
-  async function copy(value: string, setStatus: (status: string) => void) {
-    try {
-      await navigator.clipboard.writeText(value);
-      setStatus('已复制');
-    } catch {
-      setStatus('请手动选择并复制');
-    }
+  async function copy(value: string, trigger: HTMLElement, setStatus: (status: string) => void) {
+    setStatus('');
+    setStatus((await copyText(value, trigger)) ? '已复制' : '请手动选择并复制');
   }
 
   const create = useMutation({
     mutationFn: createApiKey,
     onSuccess: (result) => {
-      setCreatedKey(result.key);
+      setCreatedKeys((current) => ({ ...current, [result.record.id]: result.key }));
+      setDisplayedKey(result.key);
       void queryClient.invalidateQueries({ queryKey: ['api-keys'] });
       void queryClient.invalidateQueries({ queryKey: ['ai-calls'] });
       show('key');
@@ -164,11 +164,16 @@ export function AiAccessPage() {
     onError: (failure) => setError(apiMessage(failure)),
   });
 
-  const revoke = useMutation({
-    mutationFn: revokeApiKey,
-    onSuccess: () => {
+  const remove = useMutation({
+    mutationFn: deleteApiKey,
+    onMutate: () => setError(''),
+    onSuccess: (_, id) => {
+      setCreatedKeys(({ [id]: _deleted, ...current }) => current);
+      setListCopyStatus('');
+      queryClient.setQueryData<ApiKeyRecord[]>(['api-keys'], (records) =>
+        records?.filter((record) => record.id !== id),
+      );
       void queryClient.invalidateQueries({ queryKey: ['api-keys'] });
-      void queryClient.invalidateQueries({ queryKey: ['ai-calls'] });
     },
     onError: (failure) => setError(apiMessage(failure)),
   });
@@ -232,7 +237,7 @@ export function AiAccessPage() {
                 <button
                   type="button"
                   className="dc-btn"
-                  onClick={() => copy(config, setConfigCopyStatus)}
+                  onClick={(event) => copy(config, event.currentTarget, setConfigCopyStatus)}
                 >
                   复制配置
                 </button>
@@ -263,7 +268,7 @@ export function AiAccessPage() {
           </ul>
           <p className="text-muted">
             写工具在 {overview.data?.idempotencyWindowHours ?? 24} 小时内支持同参数幂等重试。
-            轮换时先创建新 Key、更新客户端，再撤销旧 Key。
+            轮换时先创建新 Key、更新客户端，再删除旧 Key。
           </p>
         </section>
       </div>
@@ -272,7 +277,9 @@ export function AiAccessPage() {
 
       <section className="dc-page-card mt-5">
         <h2>API Keys</h2>
-        <p className="mt-2 text-muted">完整密钥仅在创建时展示一次，列表只显示前缀和状态。</p>
+        <p className="mt-2 text-muted">
+          在当前页面创建的有效密钥可再次复制。离开或刷新页面前请保存。
+        </p>
         {keys.isLoading ? (
           <p className="mt-4 text-muted">正在加载 API Key…</p>
         ) : keys.data?.length ? (
@@ -285,14 +292,38 @@ export function AiAccessPage() {
               timeOf(key.expiresAt),
               timeOf(key.lastUsedAt),
               statusOf(key),
-              <button
-                type="button"
-                className="dc-btn"
-                disabled={key.status === 'revoked' || revoke.isPending}
-                onClick={() => revoke.mutate(key.id)}
-              >
-                撤销
-              </button>,
+              <div className="flex flex-wrap gap-2">
+                {key.status === 'active' && createdKeys[key.id] && (
+                  <button
+                    type="button"
+                    className="dc-btn"
+                    aria-label={`复制 API Key：${key.name}`}
+                    disabled={remove.isPending}
+                    onClick={async (event) => {
+                      const value = createdKeys[key.id];
+                      setListCopyStatus('');
+                      if (await copyText(value, event.currentTarget)) {
+                        setListCopyStatus(`已复制 API Key：${key.name}`);
+                      } else {
+                        setDisplayedKey(value);
+                        show('key');
+                        setCopyStatus('请手动选择并复制');
+                      }
+                    }}
+                  >
+                    复制
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="dc-btn"
+                  aria-label={`删除 API Key：${key.name}`}
+                  disabled={remove.isPending}
+                  onClick={() => remove.mutate(key.id)}
+                >
+                  删除
+                </button>
+              </div>,
             ])}
           />
         ) : (
@@ -300,6 +331,9 @@ export function AiAccessPage() {
             暂无 API Key。创建后配置到外部客户端。
           </p>
         )}
+        <p className="mt-2 text-sm text-muted" role="status" hidden={!listCopyStatus}>
+          {listCopyStatus}
+        </p>
         {error && !dialog && (
           <p role="alert" className="mt-3 text-sm text-down">
             {error}
@@ -425,11 +459,14 @@ export function AiAccessPage() {
         </Dialog>
       )}
       {dialog === 'key' && (
-        <Dialog title="API Key 已创建" onClose={() => show()}>
-          <p className="my-3 text-muted">完整密钥仅展示一次。关闭后将无法再次查看。</p>
-          <pre className="dc-code">{createdKey}</pre>
+        <Dialog title="复制 API Key" onClose={() => show()}>
+          <p className="my-3 text-muted">请在离开或刷新页面前保存完整密钥。</p>
+          <pre className="dc-code">{displayedKey}</pre>
           <div className="mt-4 flex flex-wrap gap-2">
-            <button className="dc-btn" onClick={() => copy(createdKey, setCopyStatus)}>
+            <button
+              className="dc-btn"
+              onClick={(event) => copy(displayedKey, event.currentTarget, setCopyStatus)}
+            >
               复制 API Key
             </button>
             <button className="dc-btn dc-btn-primary" onClick={() => show()}>

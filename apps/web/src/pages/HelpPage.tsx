@@ -44,7 +44,7 @@ const guides = [
   {
     title: '连接外部 AI 客户端',
     description:
-      '空间启用 MCP 后，在 AI接入中创建 API Key，并通过「查看连接配置」获取客户端设置。完整密钥仅在创建时显示一次。',
+      '空间启用 MCP 后，在 AI接入中创建 API Key 并获取客户端连接配置。当前页面新建的有效密钥可从列表再次复制，请在离开或刷新前保存。',
     to: '/ai-access',
     link: '打开 AI接入',
     icon: Bot,

@@ -24,11 +24,11 @@ export class ApiKeysController {
 
   @Delete(':id')
   @HttpCode(200)
-  revoke(
+  delete(
     @Param('id') id: string,
     @CurrentSpace() spaceId: string,
     @CurrentSession() session: RequestSession,
   ) {
-    return this.keys.revoke(sessionIdentity(session, spaceId), id);
+    return this.keys.delete(sessionIdentity(session, spaceId), id);
   }
 }

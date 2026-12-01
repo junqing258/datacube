@@ -110,7 +110,10 @@ export function App() {
             }
           />
           <Route path="/data-sources" element={<DataSourcesPage />} />
-          <Route path="/ai-access" element={<AiAccessPage />} />
+          <Route
+            path="/ai-access"
+            element={<AiAccessPage key={`${active.user.id}/${active.space.id}`} />}
+          />
           <Route path="/help" element={<HelpPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
