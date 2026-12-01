@@ -10,7 +10,7 @@ pnpm workspace + Turborepo monorepo，前后端分离：
 datacube/
 ├── apps/
 │   ├── web/      # React 18 + Vite + Tailwind 前端
-│   └── server/   # NestJS 10 + Prisma API 服务
+│   └── server/   # NestJS 12 + Express 5 + Prisma API 服务
 ├── prototype/    # 产品原型（静态 HTML）
 ├── knowledge/    # 业务知识文档
 └── research/     # 调研资料
@@ -18,11 +18,11 @@ datacube/
 
 技术栈与 `hopegoo/appcenter` 一致，TypeScript 使用 v7（原生编译器）。
 
-> **TS 7 工具链说明**：TS 7 的 npm 包只提供 `tsc` 可执行文件，暂无编译器 JS API。因此 server 构建/dev 使用 `tsc` 直出（非 `nest build`），测试用 `@swc/jest`，lint 用 `oxlint`（typescript-eslint 尚不支持 TS 7）。详见 [AGENTS.md](./AGENTS.md)。
+> **TS 7 工具链说明**：TS 7 的 npm 包只提供 `tsc` 可执行文件，暂无编译器 JS API。因此 server 构建/dev 使用 `tsc` 直出（非 `nest build`），测试用 `@swc/jest`，lint 用 `oxlint`（typescript-eslint 尚不支持 TS 7）。NestJS 12 的包仅发布 ESM，Jest 需以 `NODE_OPTIONS=--experimental-vm-modules` 运行才能加载（测试脚本已内置）。详见 [AGENTS.md](./AGENTS.md)。
 
 ## 环境要求
 
-- Node.js >= 20
+- Node.js >= 20.19（22.x 需 >= 22.12；NestJS 12 的 ESM 包依赖 `require(esm)`）
 - pnpm >= 9（`npm i -g pnpm`）
 
 ## 快速开始

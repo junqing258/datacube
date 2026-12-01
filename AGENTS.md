@@ -28,7 +28,7 @@ Strict TypeScript with oxlint + Prettier, two-space indentation, single quotes, 
 
 ## Testing Guidelines
 
-Backend testing uses Jest (see `server/package.json`) with `*.spec.ts` colocated beside modules. Run `pnpm --filter datacube-server run test` for units and `... run test:e2e` for HTTP flows. The web package has no runner yet; if you add Vitest/Playwright, keep specs near the component and document the invocation in the PR.
+Backend testing uses Jest (see `server/package.json`) with `*.spec.ts` colocated beside modules. Run `pnpm --filter datacube-server run test` for units and `... run test:e2e` for HTTP flows. The web package has no runner yet; if you add Vitest/Playwright, keep specs near the component and document the invocation in the PR. NestJS 12 ships ESM-only packages, so the Jest scripts set `NODE_OPTIONS=--experimental-vm-modules`; run Node.js >= 20.19 (>= 22.12 on the 22.x line) for `require(esm)`.
 
 ## Commit & Pull Request Guidelines
 
