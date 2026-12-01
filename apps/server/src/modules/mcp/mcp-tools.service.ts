@@ -14,12 +14,19 @@ import {
   type StandardSchemaWithJSON,
   type ToolAnnotations,
 } from '@modelcontextprotocol/server';
+import { z } from 'zod';
 import { ChartsService } from '../charts/charts.service';
 import { DatasetsService } from '../datasets/datasets.service';
 import { ExecutionsService } from '../executions/executions.service';
 import { type InvocationIdentity } from '../auth/invocation';
-import { type McpScope } from '../api-keys/api-key-scopes';
+import { KNOWLEDGE_MUTATION_SCOPES, type McpScope } from '../api-keys/api-key-scopes';
 import { chartKinds } from '../charts/chart-spec';
+import {
+  createKnowledgeInput,
+  deleteKnowledgeInput,
+  KnowledgeMutationsService,
+  updateKnowledgeInput,
+} from '../knowledge/knowledge-mutations.service';
 import { KnowledgeService } from '../knowledge/knowledge.service';
 import {
   knowledgeKinds,
@@ -235,6 +242,15 @@ const runOutput = okSchema(
 const knowledgeText = { type: 'string' };
 const knowledgeId = { type: 'string', pattern: '^[a-z][a-z0-9_-]{0,79}$' };
 const versionNumber = { type: 'integer', minimum: 1, maximum: 2147483647 };
+const knowledgeWriteOutput = okSchema(
+  {
+    topic: knowledgeId,
+    version: versionNumber,
+    archived: { type: 'boolean' },
+    url: knowledgeText,
+  },
+  ['topic', 'version', 'archived', 'url'],
+);
 const knowledgeRefSchema = {
   type: 'object',
   properties: { topic: knowledgeId, version: versionNumber, key: knowledgeId },
@@ -331,10 +347,14 @@ export const MCP_TOOL_SCOPES: Record<string, McpScope[]> = {
   get_chart_result: ['chart:execute'],
   search_knowledge: ['knowledge:read'],
   get_knowledge: ['knowledge:read'],
+  create_knowledge: [KNOWLEDGE_MUTATION_SCOPES.create_knowledge],
+  update_knowledge: [KNOWLEDGE_MUTATION_SCOPES.update_knowledge],
+  delete_knowledge: [KNOWLEDGE_MUTATION_SCOPES.delete_knowledge],
 };
 
 export const MCP_INSTRUCTIONS = [
   '先用 search_knowledge 查找业务口径，再按确切版本调用 get_knowledge。存在多个口径时先澄清。仅在返回可执行引用时提交知识绑定。',
+  'update_knowledge 和 delete_knowledge 须使用最近读取的当前版本作为 expectedVersion。删除会下架主题，历史版本链接仍可访问。',
   'DataCube 提供企业的数据集和图表。图表 ID 与返回的 url 一一对应，请在回答中给出链接便于用户核对。',
   '归档（delete_chart）会从默认列表移除图表，但看板卡片仍保留并显示已归档状态；操作可恢复，请在归档前向用户确认图表名称、revision 与 referencedBy。',
   '写工具要求在 24 小时内使用同一 idempotencyKey 重试；参数变化时必须更换幂等键。',
@@ -426,6 +446,7 @@ function businessCode(error: unknown) {
           case 'IDEMPOTENCY_CONFLICT':
           case 'RESULT_METADATA_TOO_LARGE':
           case 'KNOWLEDGE_VERSION_NOT_FOUND':
+          case 'KNOWLEDGE_TOPIC_EXISTS':
           case 'KNOWLEDGE_BINDING_STALE':
           case 'KNOWLEDGE_PARAMETER_UNSUPPORTED':
             return code;
@@ -479,6 +500,7 @@ export class McpToolsService {
     private readonly datasets: DatasetsService,
     private readonly executions: ExecutionsService,
     private readonly knowledge: KnowledgeService,
+    private readonly knowledgeMutations: KnowledgeMutationsService,
   ) {}
 
   private descriptors(): McpToolDescriptor[] {
@@ -533,10 +555,12 @@ export class McpToolsService {
           {
             topic: knowledgeId,
             version: versionNumber,
+            currentVersion: { ...versionNumber, type: ['integer', 'null'] },
             versions: { type: 'array', items: versionNumber },
             title: knowledgeText,
             summary: knowledgeText,
             owner: knowledgeText,
+            aliases: { type: 'array', items: knowledgeText },
             demo: { type: 'boolean' },
             url: knowledgeText,
             markdown: nullableString,
@@ -545,10 +569,12 @@ export class McpToolsService {
           [
             'topic',
             'version',
+            'currentVersion',
             'versions',
             'title',
             'summary',
             'owner',
+            'aliases',
             'demo',
             'url',
             'markdown',
@@ -563,6 +589,39 @@ export class McpToolsService {
             args.version as number | undefined,
             args.key === args.topic ? undefined : (args.key as string | undefined),
           ),
+      },
+      {
+        name: 'create_knowledge',
+        title: '新建业务知识',
+        description:
+          '空间管理员以 Markdown 新建并发布主题 v1。正文以一级标题和摘要开头，可用 catalog 加入指标口径、数据模型和业务关联。目录条目仅供阅读。发布者自动获得主题授权。',
+        scopes: MCP_TOOL_SCOPES.create_knowledge,
+        inputSchema: z.toJSONSchema(createKnowledgeInput, { io: 'input' }),
+        outputSchema: knowledgeWriteOutput,
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+        handler: (identity, args) => this.knowledgeMutations.create(identity, args),
+      },
+      {
+        name: 'update_knowledge',
+        title: '修改业务知识',
+        description:
+          '空间管理员以 expectedVersion 修改已授权主题并发布新版本。patch.catalog 是可编辑目录的完整列表，省略则沿用，空列表则清空。可从 get_knowledge 的 objects 中用 referenceOnly=true 识别可编辑条目。已登记的绑定条目继续沿用。',
+        scopes: MCP_TOOL_SCOPES.update_knowledge,
+        inputSchema: z.toJSONSchema(updateKnowledgeInput, { io: 'input' }),
+        outputSchema: knowledgeWriteOutput,
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+        handler: (identity, args) => this.knowledgeMutations.update(identity, args),
+      },
+      {
+        name: 'delete_knowledge',
+        title: '下架业务知识',
+        description:
+          '空间管理员以 expectedVersion 下架已授权主题。从页面列表和搜索移除主题，保留已发布的精确版本链接。',
+        scopes: MCP_TOOL_SCOPES.delete_knowledge,
+        inputSchema: z.toJSONSchema(deleteKnowledgeInput, { io: 'input' }),
+        outputSchema: knowledgeWriteOutput,
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+        handler: (identity, args) => this.knowledgeMutations.delete(identity, args),
       },
       {
         name: 'list_datasets',

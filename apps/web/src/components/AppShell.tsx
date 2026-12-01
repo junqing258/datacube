@@ -1,6 +1,14 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { BookOpen, Bot, Cable, ChartNoAxesCombined, Home, LayoutGrid } from 'lucide-react';
+import {
+  BookOpen,
+  Bot,
+  Cable,
+  ChartNoAxesCombined,
+  CircleHelp,
+  Home,
+  LayoutGrid,
+} from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import { UserMenu } from '@/components/UserMenu';
@@ -15,6 +23,7 @@ const NAV_ITEMS = [
   { to: '/knowledge', label: '业务知识', icon: BookOpen },
   { to: '/data-sources', label: '数据接入', icon: Cable },
   { to: '/ai-access', label: 'AI接入', icon: Bot },
+  { to: '/help', label: '帮助', icon: CircleHelp },
 ];
 
 function EnvironmentPill() {

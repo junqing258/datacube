@@ -123,13 +123,16 @@ export class KnowledgeService {
   }
 
   private projectObject(row: KnowledgeVersion, entry: KnowledgeObject) {
-    const { key, kind, title, summary, facts } = entry;
+    const { key, kind, title, summary, aliases, facts } = entry;
     return {
       key,
       kind,
       title,
       summary,
+      aliases,
       facts,
+      referenceOnly: entry.referenceOnly ?? false,
+      demoOnly: entry.referenceOnly === true && entry.demoOnly !== false,
       url: knowledgeUrl(row.spaceId, row.topic, row.version, key),
     };
   }
@@ -267,16 +270,18 @@ export class KnowledgeService {
     if (key && !objects.length) throw unavailable();
     const versions = await this.prisma.knowledgeVersion.findMany({
       where: { spaceId: identity.spaceId, topic },
-      select: { version: true },
+      select: { version: true, current: { select: { version: true } } },
       orderBy: { version: 'desc' },
     });
     return {
       topic,
       version: row.version,
+      currentVersion: versions.find((item) => item.current)?.version ?? null,
       versions: versions.map((item) => item.version),
       title: content.title,
       summary: content.summary,
       owner: content.owner,
+      aliases: content.aliases,
       demo: content.demo,
       markdown: key ? null : content.markdown,
       url: knowledgeUrl(row.spaceId, topic, row.version, key),

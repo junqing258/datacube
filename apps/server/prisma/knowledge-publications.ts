@@ -8,7 +8,10 @@ import { analyzeSql } from '../src/modules/datasets/sql-analysis';
 import {
   datasetReference,
   knowledgeKey,
+  knowledgeKinds,
+  knowledgeMarkdownMaxBytes,
   knowledgeVersion,
+  parseKnowledgeMarkdown,
   type KnowledgeContent,
   type KnowledgeObject,
 } from '../src/modules/knowledge/knowledge.types';
@@ -55,13 +58,21 @@ const object = z.discriminatedUnion('kind', [
     dependencies: z.array(fieldReference).min(1),
   }),
 ]);
+const demoObject = item.strict().extend({
+  kind: z.enum(knowledgeKinds.filter((kind) => kind !== 'topic')),
+  title: text,
+  summary: text,
+  facts,
+});
 const activation = z.object({ topic: knowledgeKey, version: knowledgeVersion });
 const publication = activation.extend({
   owner: text,
   aliases: z.array(text).default([]),
   demo: z.boolean(),
   reviewedBy: text,
+  sourceVersion: knowledgeVersion.optional(),
   objects: z.array(object).default([]),
+  demoObjects: z.array(demoObject).default([]),
 });
 const manifest = z.object({
   versions: z.array(publication).default([]),
@@ -269,25 +280,25 @@ export async function applyKnowledgeManifest(
   const sourceRoot = dirname(manifestPath);
   const sources = await Promise.all(
     input.versions.map(async (entry) => {
+      if (entry.demoObjects.length && !entry.demo) {
+        throw new Error(`${entry.topic}/v${entry.version} 的演示目录仅可随演示版本发布。`);
+      }
       const markdown = await readFile(
-        join(sourceRoot, entry.topic, `v${entry.version}.md`),
+        join(sourceRoot, entry.topic, `v${entry.sourceVersion ?? entry.version}.md`),
         'utf8',
       );
-      if (Buffer.byteLength(markdown, 'utf8') > 128 * 1024) {
+      if (Buffer.byteLength(markdown, 'utf8') > knowledgeMarkdownMaxBytes) {
         throw new Error(`${entry.topic}/v${entry.version} 超出正文大小限制。`);
       }
-      const [heading, paragraph] = markdown.trim().split(/\r?\n[ \t]*\r?\n/);
-      const title = heading.match(/^# ([^\r\n]+)$/)?.[1]?.trim();
-      if (!title || !paragraph || /^[#|>-]/.test(paragraph)) {
+      const metadata = parseKnowledgeMarkdown(markdown);
+      if (!metadata) {
         throw new Error(`${entry.topic}/v${entry.version} 须以一级标题和摘要开头。`);
       }
-      if (
-        new Set(entry.objects.map(({ key }) => key)).size !== entry.objects.length ||
-        entry.objects.some(({ key }) => key === entry.topic)
-      ) {
+      const keys = [...entry.objects, ...entry.demoObjects].map(({ key }) => key);
+      if (new Set(keys).size !== keys.length || keys.includes(entry.topic)) {
         throw new Error(`${entry.topic}/v${entry.version} 对象标识重复或与主题标识冲突。`);
       }
-      return { entry, markdown, title, summary: paragraph.replace(/\s+/g, ' ').trim() };
+      return { entry, markdown, ...metadata };
     }),
   );
   if (new Set(input.activate.map(({ topic }) => topic)).size !== input.activate.length) {
@@ -304,7 +315,14 @@ export async function applyKnowledgeManifest(
       markdown,
       demo,
       reviewedBy,
-      objects: await Promise.all(entry.objects.map((item) => resolveObject(tx, spaceId, item))),
+      objects: [
+        ...(await Promise.all(entry.objects.map((item) => resolveObject(tx, spaceId, item)))),
+        ...entry.demoObjects.map((item): KnowledgeObject => ({
+          ...item,
+          dependencies: [],
+          referenceOnly: true,
+        })),
+      ],
     };
     const json = JSON.stringify(content);
     const digest = createHash('sha256').update(json).digest('hex');

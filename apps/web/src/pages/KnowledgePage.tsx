@@ -1,17 +1,19 @@
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, ArrowRight, Download, Search } from 'lucide-react';
-import { useEffect } from 'react';
+import { ArrowLeft, ArrowRight, Download, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { PageHeading } from '../components/PageParts';
 import { apiFailure } from '../services/api';
 import {
   getKnowledge,
   knowledgeDownloadUrl,
   searchKnowledge,
+  type KnowledgeDetail,
   type KnowledgeKind,
 } from '../services/knowledge';
+import { KnowledgeMutationDialog } from './KnowledgeMutationDialog';
 
 const labels: Record<KnowledgeKind, string> = {
   topic: '主题',
@@ -43,8 +45,18 @@ function detailPath(
   return `/knowledge/${topic}/v${version}${next.size ? `?${next}` : ''}`;
 }
 
-function KnowledgeIndex({ scope, spaceId }: { scope: string; spaceId: string }) {
+function KnowledgeIndex({
+  scope,
+  spaceId,
+  canManage,
+}: {
+  scope: string;
+  spaceId: string;
+  canManage: boolean;
+}) {
   const [params, setParams] = useSearchParams();
+  const [creating, setCreating] = useState(false);
+  const navigate = useNavigate();
   const q = params.get('q') ?? '';
   const type = params.get('type');
   const kind =
@@ -75,7 +87,13 @@ function KnowledgeIndex({ scope, spaceId }: { scope: string; spaceId: string }) 
 
   return (
     <>
-      <PageHeading title="业务知识" description="查找业务术语、指标口径、数据字段和关联规则。" />
+      <PageHeading title="业务知识" description="查找业务术语、指标口径、数据字段和关联规则。">
+        {canManage && (
+          <button type="button" className="dc-btn dc-btn-primary" onClick={() => setCreating(true)}>
+            <Plus className="size-4" aria-hidden="true" /> 新增知识
+          </button>
+        )}
+      </PageHeading>
       <section className="dc-page-card mt-6" aria-label="知识检索">
         <label className="relative block">
           <Search
@@ -109,6 +127,18 @@ function KnowledgeIndex({ scope, spaceId }: { scope: string; spaceId: string }) 
           })}
         </div>
       </section>
+      {canManage && creating && (
+        <KnowledgeMutationDialog
+          action={{ type: 'create' }}
+          scope={scope}
+          spaceId={spaceId}
+          onClose={() => setCreating(false)}
+          onSaved={({ topic, version }) => {
+            setCreating(false);
+            navigate(detailPath(topic, version, new URLSearchParams({ space: spaceId })));
+          }}
+        />
+      )}
       <section className="mt-7" aria-label="知识检索结果">
         {result.isPending && <p role="status">正在读取知识…</p>}
         {result.isError && <p role="alert">{apiFailure(result.error).message}</p>}
@@ -166,9 +196,19 @@ function KnowledgeIndex({ scope, spaceId }: { scope: string; spaceId: string }) 
   );
 }
 
-export function KnowledgePage({ userId, spaceId }: { userId: string; spaceId: string }) {
+export function KnowledgePage({
+  userId,
+  spaceId,
+  canManage,
+}: {
+  userId: string;
+  spaceId: string;
+  canManage: boolean;
+}) {
   const { topic, version } = useParams();
   const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const [action, setAction] = useState<{ type: 'update' | 'delete'; detail: KnowledgeDetail }>();
   const expectedSpace = params.get('space');
   const wrongSpace = expectedSpace !== null && expectedSpace !== spaceId;
   const scope = `${userId}/${spaceId}`;
@@ -181,14 +221,17 @@ export function KnowledgePage({ userId, spaceId }: { userId: string; spaceId: st
   });
   const item = params.get('item');
   const view = params.get('view');
-  useEffect(() => window.scrollTo(0, 0), [scope, topic, version, item, view]);
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [scope, topic, version, item, view]);
 
   if (wrongSpace) return <PageHeading title="请切换到该口径所属的空间" />;
-  if (!topic) return <KnowledgeIndex scope={scope} spaceId={spaceId} />;
+  if (!topic) return <KnowledgeIndex scope={scope} spaceId={spaceId} canManage={canManage} />;
 
   const board = params.get('board');
   const back = new URLSearchParams(params);
   for (const key of ['board', 'item', 'view', 'space']) back.delete(key);
+  const indexPath = `/knowledge${back.size ? `?${back}` : ''}`;
   const detail = result.isError ? undefined : result.data;
   const selected = detail?.objects.find(({ key }) => key === item);
   const activeView =
@@ -202,7 +245,7 @@ export function KnowledgePage({ userId, spaceId }: { userId: string; spaceId: st
   return (
     <>
       <nav aria-label="返回链接" className="mb-5 flex flex-wrap items-center gap-4">
-        <Link to={`/knowledge${back.size ? `?${back}` : ''}`} className="dc-btn-text">
+        <Link to={indexPath} className="dc-btn-text">
           <ArrowLeft className="size-4" aria-hidden="true" /> 业务知识
         </Link>
         {board && (
@@ -218,13 +261,33 @@ export function KnowledgePage({ userId, spaceId }: { userId: string; spaceId: st
       {detail && (
         <>
           <PageHeading title={detail.title} description={detail.summary}>
-            <a
-              className="dc-btn"
-              href={knowledgeDownloadUrl(spaceId, detail.topic, detail.version)}
-              download
-            >
-              <Download className="size-4" aria-hidden="true" /> 下载 Markdown
-            </a>
+            <div className="flex flex-wrap gap-2">
+              <a
+                className="dc-btn"
+                href={knowledgeDownloadUrl(spaceId, detail.topic, detail.version)}
+                download
+              >
+                <Download className="size-4" aria-hidden="true" /> 下载 Markdown
+              </a>
+              {canManage && detail.currentVersion === detail.version && (
+                <>
+                  <button
+                    type="button"
+                    className="dc-btn"
+                    onClick={() => setAction({ type: 'update', detail })}
+                  >
+                    <Pencil className="size-4" aria-hidden="true" /> 修改
+                  </button>
+                  <button
+                    type="button"
+                    className="dc-btn"
+                    onClick={() => setAction({ type: 'delete', detail })}
+                  >
+                    <Trash2 className="size-4" aria-hidden="true" /> 删除
+                  </button>
+                </>
+              )}
+            </div>
           </PageHeading>
           <div className="mt-3 flex flex-wrap items-center gap-3 text-sm text-muted">
             <nav aria-label="文档版本" className="flex flex-wrap items-center gap-2">
@@ -232,6 +295,7 @@ export function KnowledgePage({ userId, spaceId }: { userId: string; spaceId: st
                 version === detail.version ? (
                   <span key={version} className="dc-tag" aria-current="page">
                     v{version}
+                    {version === detail.currentVersion ? ' · 当前版本' : ''}
                   </span>
                 ) : (
                   <Link
@@ -240,6 +304,7 @@ export function KnowledgePage({ userId, spaceId }: { userId: string; spaceId: st
                     to={detailPath(detail.topic, version, params)}
                   >
                     v{version}
+                    {version === detail.currentVersion ? ' · 当前版本' : ''}
                   </Link>
                 ),
               )}
@@ -247,6 +312,7 @@ export function KnowledgePage({ userId, spaceId }: { userId: string; spaceId: st
             <span>
               {detail.owner}
               {detail.demo ? ' · 演示内容' : ''}
+              {detail.currentVersion === null ? ' · 已下架' : ''}
             </span>
           </div>
           {tabs.length > 0 && (
@@ -276,10 +342,13 @@ export function KnowledgePage({ userId, spaceId }: { userId: string; spaceId: st
           {item && !selected && <p className="mt-5 text-muted">该知识对象不可见。</p>}
           {objects?.map((object) => (
             <section className="dc-page-card mt-5 max-w-4xl" key={object.key}>
-              <p className="text-xs text-muted">{labels[object.kind]}</p>
+              <p className="text-xs text-muted">
+                {labels[object.kind]}
+                {object.demoOnly ? ' · 演示参考' : object.referenceOnly ? ' · 仅供参考' : ''}
+              </p>
               <h2 className="mt-1">{object.title}</h2>
               <p className="mt-2">{object.summary}</p>
-              {object.kind === 'metric' && (
+              {object.kind === 'metric' && !object.referenceOnly && (
                 <p className="mt-2 text-sm text-muted">
                   {object.executable ? '已绑定查询' : '查询暂不可用'}
                 </p>
@@ -302,6 +371,29 @@ export function KnowledgePage({ userId, spaceId }: { userId: string; spaceId: st
             </article>
           )}
         </>
+      )}
+      {canManage && action?.detail.topic === topic && (
+        <KnowledgeMutationDialog
+          action={action}
+          scope={scope}
+          spaceId={spaceId}
+          onClose={() => setAction(undefined)}
+          onSaved={({ topic, version }, catalogChanged) => {
+            setAction(undefined);
+            navigate(
+              action.type === 'delete'
+                ? indexPath
+                : detailPath(
+                    topic,
+                    version,
+                    params,
+                    catalogChanged ? undefined : (item ?? undefined),
+                    catalogChanged ? undefined : (view ?? undefined),
+                  ),
+              { replace: action.type === 'delete' },
+            );
+          }}
+        />
       )}
     </>
   );

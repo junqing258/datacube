@@ -1,5 +1,15 @@
 import { z } from 'zod';
 
+export const knowledgeMarkdownMaxBytes = 128 * 1024;
+
+export function parseKnowledgeMarkdown(markdown: string) {
+  if (Buffer.byteLength(markdown, 'utf8') > knowledgeMarkdownMaxBytes) return null;
+  const [heading, paragraph] = markdown.trim().split(/\r?\n[ \t]*\r?\n/, 2);
+  const title = heading.match(/^# ([^\r\n]+)$/)?.[1]?.trim();
+  if (!title || !paragraph || /^[#|>-]/.test(paragraph)) return null;
+  return { title, summary: paragraph.replace(/\s+/g, ' ').trim() };
+}
+
 export const knowledgeKey = z.string().regex(/^[a-z][a-z0-9_-]{0,79}$/);
 export const knowledgeVersion = z.number().int().min(1).max(2_147_483_647);
 export const knowledgeReference = z.object({
@@ -9,8 +19,23 @@ export const knowledgeReference = z.object({
 });
 export type KnowledgeReference = z.infer<typeof knowledgeReference>;
 
-export const knowledgeKinds = ['topic', 'metric', 'dataset', 'relationship'] as const;
+export const knowledgeCatalogKinds = ['metric', 'dataset', 'relationship'] as const;
+export const knowledgeKinds = ['topic', ...knowledgeCatalogKinds] as const;
 export type KnowledgeKind = (typeof knowledgeKinds)[number];
+
+const catalogText = z.string().trim().min(1).max(1000);
+export const knowledgeCatalogEntry = z.strictObject({
+  key: knowledgeKey,
+  kind: z.enum(knowledgeCatalogKinds),
+  title: catalogText,
+  summary: catalogText,
+  aliases: z.array(catalogText).max(100).default([]),
+  facts: z
+    .array(z.strictObject({ label: catalogText, value: catalogText }))
+    .max(30)
+    .default([]),
+});
+export type KnowledgeCatalogEntry = z.infer<typeof knowledgeCatalogEntry>;
 
 export const datasetReference = z.object({
   connectionId: z.string().min(1),
@@ -34,14 +59,11 @@ export interface KnowledgeBinding {
   sources: { ordersAsOf: string; refundsAsOf: string };
 }
 
-export interface KnowledgeObject {
-  key: string;
-  kind: Exclude<KnowledgeKind, 'topic'>;
-  title: string;
-  summary: string;
-  aliases: string[];
-  facts: { label: string; value: string }[];
+export interface KnowledgeObject extends KnowledgeCatalogEntry {
   dependencies: KnowledgeDependency[];
+  referenceOnly?: true;
+  // Imported demonstration entries predate this flag and are demo-only by default.
+  demoOnly?: false;
   binding?: KnowledgeBinding;
 }
 

@@ -1,14 +1,19 @@
 import {
+  Body,
   Controller,
+  Delete,
   Get,
   Header,
   NotFoundException,
   Param,
+  Patch,
+  Post,
   Query,
   StreamableFile,
 } from '@nestjs/common';
 import { sessionIdentity } from '../auth/invocation';
 import { CurrentSession, CurrentSpace, type RequestSession } from '../auth/session.types';
+import { KnowledgeMutationsService } from './knowledge-mutations.service';
 import { KnowledgeService, parseKnowledgeVersion } from './knowledge.service';
 import type { KnowledgeKind } from './knowledge.types';
 
@@ -20,7 +25,45 @@ function requireSpace(spaceId: string, expected: string | undefined) {
 
 @Controller('knowledge')
 export class KnowledgeController {
-  constructor(private readonly knowledge: KnowledgeService) {}
+  constructor(
+    private readonly knowledge: KnowledgeService,
+    private readonly mutations: KnowledgeMutationsService,
+  ) {}
+
+  @Post()
+  create(
+    @CurrentSpace() spaceId: string,
+    @CurrentSession() session: RequestSession,
+    @Query('space') expectedSpace: string | undefined,
+    @Body() input: unknown,
+  ) {
+    requireSpace(spaceId, expectedSpace);
+    return this.mutations.create(sessionIdentity(session, spaceId), input);
+  }
+
+  @Patch(':topic')
+  update(
+    @CurrentSpace() spaceId: string,
+    @CurrentSession() session: RequestSession,
+    @Query('space') expectedSpace: string | undefined,
+    @Param('topic') topic: string,
+    @Body() input: Record<string, unknown>,
+  ) {
+    requireSpace(spaceId, expectedSpace);
+    return this.mutations.update(sessionIdentity(session, spaceId), { ...input, topic });
+  }
+
+  @Delete(':topic')
+  delete(
+    @CurrentSpace() spaceId: string,
+    @CurrentSession() session: RequestSession,
+    @Query('space') expectedSpace: string | undefined,
+    @Param('topic') topic: string,
+    @Body() input: Record<string, unknown>,
+  ) {
+    requireSpace(spaceId, expectedSpace);
+    return this.mutations.delete(sessionIdentity(session, spaceId), { ...input, topic });
+  }
 
   @Get()
   @Header('Cache-Control', 'private, no-store')

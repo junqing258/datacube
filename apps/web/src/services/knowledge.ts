@@ -2,6 +2,15 @@ import { api } from './api';
 
 export type KnowledgeKind = 'topic' | 'metric' | 'dataset' | 'relationship';
 
+export interface KnowledgeCatalogEntry {
+  key: string;
+  kind: Exclude<KnowledgeKind, 'topic'>;
+  title: string;
+  summary: string;
+  aliases: string[];
+  facts: { label: string; value: string }[];
+}
+
 export interface KnowledgeHit {
   topic: string;
   version: number;
@@ -15,17 +24,71 @@ export interface KnowledgeHit {
 export interface KnowledgeDetail {
   topic: string;
   version: number;
+  currentVersion: number | null;
   versions: number[];
   title: string;
   summary: string;
   owner: string;
+  aliases: string[];
   demo: boolean;
   markdown: string;
   objects: Array<
-    Pick<KnowledgeHit, 'key' | 'kind' | 'title' | 'summary' | 'executable'> & {
-      facts: { label: string; value: string }[];
+    KnowledgeCatalogEntry & {
+      executable: boolean;
+      referenceOnly: boolean;
+      demoOnly: boolean;
     }
   >;
+}
+
+export interface KnowledgeDraft {
+  markdown: string;
+  owner: string;
+  aliases: string[];
+  demo: boolean;
+  catalog?: KnowledgeCatalogEntry[];
+}
+
+interface KnowledgeWriteResult {
+  topic: string;
+  version: number;
+}
+
+function knowledgePath(topic: string) {
+  return `/knowledge/${encodeURIComponent(topic)}`;
+}
+
+export async function createKnowledge(
+  space: string,
+  input: KnowledgeDraft & { topic: string; idempotencyKey: string },
+) {
+  const response = await api.post<KnowledgeWriteResult>('/knowledge', input, {
+    params: { space },
+  });
+  return response.data;
+}
+
+export async function updateKnowledge(
+  space: string,
+  topic: string,
+  input: { expectedVersion: number; patch: Partial<KnowledgeDraft>; idempotencyKey: string },
+) {
+  const response = await api.patch<KnowledgeWriteResult>(knowledgePath(topic), input, {
+    params: { space },
+  });
+  return response.data;
+}
+
+export async function deleteKnowledge(
+  space: string,
+  topic: string,
+  input: { expectedVersion: number; idempotencyKey: string },
+) {
+  const response = await api.delete<KnowledgeWriteResult>(knowledgePath(topic), {
+    params: { space },
+    data: input,
+  });
+  return response.data;
 }
 
 export async function searchKnowledge(
@@ -51,7 +114,7 @@ export async function getKnowledge(
   version: string | undefined,
   signal: AbortSignal,
 ) {
-  const path = `/knowledge/${encodeURIComponent(topic)}`;
+  const path = knowledgePath(topic);
   const response = await api.get<KnowledgeDetail>(
     version ? `${path}/${encodeURIComponent(version)}` : path,
     { params: { space }, signal },
@@ -61,7 +124,7 @@ export async function getKnowledge(
 
 export function knowledgeDownloadUrl(space: string, topic: string, version: number) {
   return api.getUri({
-    url: `/knowledge/${encodeURIComponent(topic)}/v${version}/source`,
+    url: `${knowledgePath(topic)}/v${version}/source`,
     params: { space },
   });
 }

@@ -137,7 +137,10 @@ export function Dialog({
       ref={ref}
       className={className ? `dc-dialog ${className}` : 'dc-dialog'}
       aria-labelledby="dialog-title"
-      onCancel={onClose}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
     >
       <div className="flex items-center justify-between gap-4">
         <h2 id="dialog-title">{title}</h2>

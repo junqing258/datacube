@@ -1,0 +1,692 @@
+{
+  "versions": [
+    {
+      "topic": "sales",
+      "version": 3,
+      "sourceVersion": 1,
+      "owner": "经营分析组",
+      "aliases": ["销售经营", "净销售额", "净销额", "退款后销售额"],
+      "demo": true,
+      "reviewedBy": "仓库既有演示文档和目录",
+      "demoObjects": [
+        {
+          "kind": "metric",
+          "key": "net-sales",
+          "title": "净销售额",
+          "aliases": ["净销额", "退款后销售额"],
+          "summary": "已支付订单的支付金额合计 − 归属这些订单的成功退款金额合计",
+          "facts": [
+            {
+              "label": "单位",
+              "value": "人民币元"
+            },
+            {
+              "label": "时间归属",
+              "value": "按原订单支付日期归属（北京时间），退款截至查询快照时点。"
+            },
+            {
+              "label": "适用维度",
+              "value": "支付日期、原订单渠道"
+            },
+            {
+              "label": "计算规则",
+              "value": "排除测试订单、未支付订单和未成功退款。\n先按订单汇总退款。指标用于经营分析，财务确认收入采用财务口径。"
+            },
+            {
+              "label": "相关数据模型",
+              "value": "商城订单、商城退款"
+            }
+          ]
+        },
+        {
+          "kind": "dataset",
+          "key": "orders",
+          "title": "商城订单",
+          "summary": "一行一笔商城订单",
+          "facts": [
+            {
+              "label": "示例来源",
+              "value": "商城 · orders"
+            },
+            {
+              "label": "业务主键",
+              "value": "来源渠道 + 平台订单号（跨系统对齐）"
+            },
+            {
+              "label": "时间字段",
+              "value": "paid_at · 原订单支付时间"
+            },
+            {
+              "label": "platform_order_no",
+              "value": "平台订单号 · 标识"
+            },
+            {
+              "label": "channel",
+              "value": "原订单的来源渠道 · 枚举"
+            },
+            {
+              "label": "paid_at",
+              "value": "订单支付时间 · 时间"
+            },
+            {
+              "label": "paid_amount",
+              "value": "实际支付金额 · 人民币元"
+            },
+            {
+              "label": "is_test",
+              "value": "是否为测试订单 · 布尔值"
+            }
+          ]
+        },
+        {
+          "kind": "dataset",
+          "key": "refunds",
+          "title": "商城退款",
+          "summary": "一行一笔退款记录",
+          "facts": [
+            {
+              "label": "示例来源",
+              "value": "商城 · refunds"
+            },
+            {
+              "label": "业务主键",
+              "value": "退款记录标识"
+            },
+            {
+              "label": "时间字段",
+              "value": "success_at · 退款成功时间"
+            },
+            {
+              "label": "refund_id",
+              "value": "退款记录标识 · 标识"
+            },
+            {
+              "label": "platform_order_no",
+              "value": "原平台订单号 · 标识"
+            },
+            {
+              "label": "channel",
+              "value": "原订单的来源渠道 · 枚举"
+            },
+            {
+              "label": "refund_amount",
+              "value": "退款金额 · 人民币元"
+            },
+            {
+              "label": "status",
+              "value": "退款处理状态 · 枚举"
+            },
+            {
+              "label": "success_at",
+              "value": "退款成功时间 · 时间"
+            }
+          ]
+        },
+        {
+          "kind": "relationship",
+          "key": "order-refunds",
+          "title": "订单与退款归属",
+          "summary": "截至快照筛选成功退款，先按订单汇总，再关联回订单。保留无退款订单，避免多笔退款放大支付金额。",
+          "facts": [
+            {
+              "label": "起点",
+              "value": "商城订单"
+            },
+            {
+              "label": "终点",
+              "value": "商城退款"
+            },
+            {
+              "label": "关联键",
+              "value": "来源渠道 + 平台订单号（示例；以实际订单契约为准）"
+            },
+            {
+              "label": "关联基数",
+              "value": "一对多 · 订单可有零到多笔退款"
+            },
+            {
+              "label": "处理方式",
+              "value": "先聚合，再关联"
+            },
+            {
+              "label": "相关数据模型",
+              "value": "商城订单、商城退款"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "topic": "inventory",
+      "version": 2,
+      "sourceVersion": 1,
+      "owner": "仓储运营组",
+      "aliases": ["可用库存", "临期库存", "缺货 SKU"],
+      "demo": true,
+      "reviewedBy": "仓库既有演示文档和目录",
+      "demoObjects": [
+        {
+          "kind": "metric",
+          "key": "available-stock",
+          "title": "可用库存",
+          "summary": "同一快照时点内的 WMS 可用件数合计",
+          "facts": [
+            {
+              "label": "单位",
+              "value": "件"
+            },
+            {
+              "label": "时间归属",
+              "value": "快照时点"
+            },
+            {
+              "label": "适用维度",
+              "value": "仓库、SKU、批次"
+            },
+            {
+              "label": "计算规则",
+              "value": "跨仓比较使用同一快照时点，或注明各仓时间差。"
+            },
+            {
+              "label": "相关数据模型",
+              "value": "WMS 库存快照"
+            }
+          ]
+        },
+        {
+          "kind": "metric",
+          "key": "expiring-stock",
+          "title": "临期可用库存",
+          "aliases": ["临期库存"],
+          "summary": "满足临期窗口的批次可用件数合计",
+          "facts": [
+            {
+              "label": "单位",
+              "value": "件"
+            },
+            {
+              "label": "时间归属",
+              "value": "从快照日期起未来 3 天（演示参数）"
+            },
+            {
+              "label": "适用维度",
+              "value": "仓库、SKU、批次"
+            },
+            {
+              "label": "计算规则",
+              "value": "明细按批次判断到期日。比较优先级时同时核对临期件数和临期件数占可用库存的比例。"
+            },
+            {
+              "label": "相关数据模型",
+              "value": "WMS 库存快照"
+            }
+          ]
+        },
+        {
+          "kind": "metric",
+          "key": "out-of-stock-skus",
+          "title": "缺货 SKU 数",
+          "aliases": ["缺货商品数"],
+          "summary": "在所选范围内对缺货 SKU 去重计数",
+          "facts": [
+            {
+              "label": "单位",
+              "value": "个 SKU"
+            },
+            {
+              "label": "时间归属",
+              "value": "快照时点"
+            },
+            {
+              "label": "适用维度",
+              "value": "仓库或全局"
+            },
+            {
+              "label": "计算规则",
+              "value": "同一 SKU 在多个仓均缺货时，全局商品数只计一次。"
+            },
+            {
+              "label": "相关数据模型",
+              "value": "WMS 库存快照"
+            }
+          ]
+        },
+        {
+          "kind": "dataset",
+          "key": "stock-snapshots",
+          "title": "WMS 库存快照",
+          "summary": "一行对应某个快照时点的仓库、SKU 和批次",
+          "facts": [
+            {
+              "label": "示例来源",
+              "value": "WMS · 库存接口"
+            },
+            {
+              "label": "业务主键",
+              "value": "仓库 + SKU + 批次 + 快照时间"
+            },
+            {
+              "label": "时间字段",
+              "value": "snapshot_at · 快照时间"
+            },
+            {
+              "label": "warehouse",
+              "value": "仓库标识 · 标识"
+            },
+            {
+              "label": "sku",
+              "value": "商品规格标识 · 标识"
+            },
+            {
+              "label": "batch",
+              "value": "库存批次标识 · 标识"
+            },
+            {
+              "label": "snapshot_at",
+              "value": "库存快照时间 · 时间"
+            },
+            {
+              "label": "expires_on",
+              "value": "批次到期日 · 日期"
+            },
+            {
+              "label": "available_qty",
+              "value": "可用于履约的库存数量 · 件"
+            }
+          ]
+        },
+        {
+          "kind": "relationship",
+          "key": "sku-by-warehouse",
+          "title": "跨仓 SKU 对齐",
+          "summary": "先确认各仓的快照时间。缺货商品按 SKU 去重，单仓缺货数不可直接相加为全局数量。",
+          "facts": [
+            {
+              "label": "起点",
+              "value": "单仓库存快照"
+            },
+            {
+              "label": "终点",
+              "value": "同一 SKU 的其他仓库存"
+            },
+            {
+              "label": "关联键",
+              "value": "SKU + 快照时点"
+            },
+            {
+              "label": "关联基数",
+              "value": "同一 SKU 可在多个仓库、多个批次出现"
+            },
+            {
+              "label": "处理方式",
+              "value": "按时点分组与去重"
+            },
+            {
+              "label": "相关数据模型",
+              "value": "WMS 库存快照"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "topic": "processing",
+      "version": 2,
+      "sourceVersion": 1,
+      "owner": "仓储运营组",
+      "aliases": ["加工损耗率", "入库差额", "加工批次"],
+      "demo": true,
+      "reviewedBy": "仓库既有演示文档和目录",
+      "demoObjects": [
+        {
+          "kind": "metric",
+          "key": "processing-loss-rate",
+          "title": "加工损耗率",
+          "aliases": ["损耗率", "加工报损率"],
+          "summary": "已完工批次报损重量合计 ÷ 投料重量合计",
+          "facts": [
+            {
+              "label": "单位",
+              "value": "%"
+            },
+            {
+              "label": "时间归属",
+              "value": "ERP 完工批次"
+            },
+            {
+              "label": "适用维度",
+              "value": "仓库、加工批次"
+            },
+            {
+              "label": "计算规则",
+              "value": "跨批次以总报损除以总投料。投料为零时标为待核对。"
+            },
+            {
+              "label": "相关数据模型",
+              "value": "ERP 加工完工单"
+            }
+          ]
+        },
+        {
+          "kind": "metric",
+          "key": "receiving-discrepancy",
+          "title": "入库差额",
+          "aliases": ["入库差异", "产出入库差"],
+          "summary": "ERP 合格产出重量 − WMS 已确认入库重量",
+          "facts": [
+            {
+              "label": "单位",
+              "value": "kg"
+            },
+            {
+              "label": "时间归属",
+              "value": "分别记录 ERP 与 WMS 的数据时点"
+            },
+            {
+              "label": "适用维度",
+              "value": "仓库、加工批次"
+            },
+            {
+              "label": "计算规则",
+              "value": "先核对入库状态、同步时间、计量单位和现场记录。"
+            },
+            {
+              "label": "相关数据模型",
+              "value": "ERP 加工完工单、WMS 入库单"
+            }
+          ]
+        },
+        {
+          "kind": "dataset",
+          "key": "production-orders",
+          "title": "ERP 加工完工单",
+          "summary": "一行一条加工完工明细，一个批次可有多条明细",
+          "facts": [
+            {
+              "label": "示例来源",
+              "value": "ERP · 加工模块"
+            },
+            {
+              "label": "业务主键",
+              "value": "明细标识；仓库 + 加工批次用于汇总"
+            },
+            {
+              "label": "时间字段",
+              "value": "completed_at · 完工时间"
+            },
+            {
+              "label": "warehouse",
+              "value": "加工仓库 · 标识"
+            },
+            {
+              "label": "batch",
+              "value": "加工批次 · 标识"
+            },
+            {
+              "label": "completed_at",
+              "value": "完工时间 · 时间"
+            },
+            {
+              "label": "input_kg",
+              "value": "投料重量 · kg"
+            },
+            {
+              "label": "waste_kg",
+              "value": "报损重量 · kg"
+            },
+            {
+              "label": "qualified_kg",
+              "value": "合格产出重量 · kg"
+            }
+          ]
+        },
+        {
+          "kind": "dataset",
+          "key": "warehouse-receipts",
+          "title": "WMS 入库单",
+          "summary": "一行一条入库明细，一个加工批次可分次入库",
+          "facts": [
+            {
+              "label": "示例来源",
+              "value": "WMS · 入库接口"
+            },
+            {
+              "label": "业务主键",
+              "value": "明细标识；仓库 + 加工批次用于汇总"
+            },
+            {
+              "label": "时间字段",
+              "value": "confirmed_at · 入库确认时间"
+            },
+            {
+              "label": "warehouse",
+              "value": "入库仓库 · 标识"
+            },
+            {
+              "label": "batch",
+              "value": "入库对应的加工批次 · 标识"
+            },
+            {
+              "label": "status",
+              "value": "入库状态 · 枚举"
+            },
+            {
+              "label": "received_kg",
+              "value": "入库重量 · kg"
+            },
+            {
+              "label": "confirmed_at",
+              "value": "入库确认时间 · 时间"
+            }
+          ]
+        },
+        {
+          "kind": "relationship",
+          "key": "production-receipts",
+          "title": "加工批次与入库对账",
+          "summary": "统一重量为 kg。两侧分别按仓库和加工批次汇总，只计 WMS 已确认入库。对齐后保留两侧数据时间，单边缺失标为待核对。",
+          "facts": [
+            {
+              "label": "起点",
+              "value": "ERP 加工完工单"
+            },
+            {
+              "label": "终点",
+              "value": "WMS 入库单"
+            },
+            {
+              "label": "关联键",
+              "value": "仓库 + 加工批次"
+            },
+            {
+              "label": "关联基数",
+              "value": "两侧明细各可有多条；汇总后每侧每个键至多一条"
+            },
+            {
+              "label": "处理方式",
+              "value": "跨源预整理"
+            },
+            {
+              "label": "相关数据模型",
+              "value": "ERP 加工完工单、WMS 入库单"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "topic": "live",
+      "version": 2,
+      "sourceVersion": 1,
+      "owner": "直播运营组",
+      "aliases": ["场次归因", "退款后成交额", "直播净成交额"],
+      "demo": true,
+      "reviewedBy": "仓库既有演示文档和目录",
+      "demoObjects": [
+        {
+          "kind": "metric",
+          "key": "live-net-turnover",
+          "title": "退款后成交额",
+          "aliases": ["直播净成交额"],
+          "summary": "归因到场次的订单支付金额 − 截至统计时点的成功退款金额",
+          "facts": [
+            {
+              "label": "单位",
+              "value": "人民币元"
+            },
+            {
+              "label": "时间归属",
+              "value": "场次成交归属期及退款观察窗口"
+            },
+            {
+              "label": "适用维度",
+              "value": "平台、直播场次"
+            },
+            {
+              "label": "计算规则",
+              "value": "只汇总可匹配场次的订单。利润还需投放、佣金和履约成本。"
+            },
+            {
+              "label": "相关数据模型",
+              "value": "直播平台订单、商城退款记录"
+            }
+          ]
+        },
+        {
+          "kind": "dataset",
+          "key": "live-orders",
+          "title": "直播平台订单",
+          "summary": "一行一笔平台订单",
+          "facts": [
+            {
+              "label": "示例来源",
+              "value": "直播平台 · 订单接口"
+            },
+            {
+              "label": "业务主键",
+              "value": "平台 + 平台订单号"
+            },
+            {
+              "label": "时间字段",
+              "value": "paid_at · 订单支付时间"
+            },
+            {
+              "label": "platform",
+              "value": "直播平台 · 枚举"
+            },
+            {
+              "label": "platform_order_no",
+              "value": "平台订单号 · 标识"
+            },
+            {
+              "label": "session_id",
+              "value": "用于归因的直播场次标识 · 标识"
+            },
+            {
+              "label": "paid_at",
+              "value": "订单支付时间 · 时间"
+            },
+            {
+              "label": "paid_amount",
+              "value": "支付金额 · 人民币元"
+            }
+          ]
+        },
+        {
+          "kind": "dataset",
+          "key": "store-refunds",
+          "title": "商城退款记录",
+          "summary": "一行一笔退款记录",
+          "facts": [
+            {
+              "label": "示例来源",
+              "value": "商城 · 退款记录"
+            },
+            {
+              "label": "业务主键",
+              "value": "退款记录标识"
+            },
+            {
+              "label": "时间字段",
+              "value": "success_at · 退款成功时间"
+            },
+            {
+              "label": "refund_id",
+              "value": "退款记录标识 · 标识"
+            },
+            {
+              "label": "platform",
+              "value": "原订单平台 · 枚举"
+            },
+            {
+              "label": "platform_order_no",
+              "value": "原平台订单号 · 标识"
+            },
+            {
+              "label": "refund_amount",
+              "value": "退款金额 · 人民币元"
+            },
+            {
+              "label": "status",
+              "value": "退款处理状态 · 枚举"
+            },
+            {
+              "label": "success_at",
+              "value": "退款成功时间 · 时间"
+            }
+          ]
+        },
+        {
+          "kind": "relationship",
+          "key": "live-attribution",
+          "title": "直播场次归因与退款",
+          "summary": "先按平台与订单号汇总成功退款，再归入可匹配的场次。无法归因的订单单列。",
+          "facts": [
+            {
+              "label": "起点",
+              "value": "直播平台订单"
+            },
+            {
+              "label": "终点",
+              "value": "商城退款记录"
+            },
+            {
+              "label": "关联键",
+              "value": "平台 + 平台订单号；场次归因使用平台场次标识"
+            },
+            {
+              "label": "关联基数",
+              "value": "一个场次可有多笔订单；每笔订单可有多笔退款"
+            },
+            {
+              "label": "处理方式",
+              "value": "跨源预整理"
+            },
+            {
+              "label": "相关数据模型",
+              "value": "直播平台订单、商城退款记录"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "activate": [
+    {
+      "topic": "sales",
+      "version": 3
+    },
+    {
+      "topic": "inventory",
+      "version": 2
+    },
+    {
+      "topic": "processing",
+      "version": 2
+    },
+    {
+      "topic": "live",
+      "version": 2
+    }
+  ]
+}

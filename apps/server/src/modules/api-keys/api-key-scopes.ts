@@ -1,3 +1,9 @@
+export const KNOWLEDGE_MUTATION_SCOPES = {
+  create_knowledge: 'knowledge:create',
+  update_knowledge: 'knowledge:update',
+  delete_knowledge: 'knowledge:archive',
+} as const;
+
 export const MCP_SCOPES = [
   'dataset:read',
   'chart:read',
@@ -6,6 +12,7 @@ export const MCP_SCOPES = [
   'chart:archive',
   'chart:execute',
   'knowledge:read',
+  ...Object.values(KNOWLEDGE_MUTATION_SCOPES),
 ] as const;
 
 export type McpScope = (typeof MCP_SCOPES)[number];
@@ -18,10 +25,19 @@ export const MCP_SCOPE_LABELS: Record<McpScope, string> = {
   'chart:archive': '归档图表',
   'chart:execute': '执行图表查询',
   'knowledge:read': '读取业务知识',
+  'knowledge:create': '新建业务知识',
+  'knowledge:update': '修改业务知识',
+  'knowledge:archive': '下架业务知识',
 };
 
 export function isMcpScope(value: string): value is McpScope {
   return (MCP_SCOPES as readonly string[]).includes(value);
+}
+
+const adminScopes = new Set<McpScope>(Object.values(KNOWLEDGE_MUTATION_SCOPES));
+
+export function canUseMcpScope(scope: McpScope, role: string | null) {
+  return role === 'admin' || !adminScopes.has(scope);
 }
 
 /** Stable order used in challenges and lists. */

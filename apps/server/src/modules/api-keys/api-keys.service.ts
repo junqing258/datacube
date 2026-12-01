@@ -12,6 +12,7 @@ import { McpSettingsService } from '../mcp/mcp-settings.service';
 import {
   MCP_SCOPES,
   MCP_SCOPE_LABELS,
+  canUseMcpScope,
   isMcpScope,
   scopeDependenciesMissing,
   sortScopes,
@@ -90,7 +91,9 @@ export class ApiKeysService {
   }
 
   availableScopes(identity: InvocationIdentity) {
-    const available = this.settings.availableScopes(identity.spaceId);
+    const available = this.settings
+      .availableScopes(identity.spaceId)
+      .filter((scope) => canUseMcpScope(scope, identity.role));
     return available.map((scope) => ({ value: scope, label: MCP_SCOPE_LABELS[scope] }));
   }
 
@@ -156,10 +159,10 @@ export class ApiKeysService {
       if (typeof scope !== 'string' || !isMcpScope(scope)) {
         throw new BadRequestException('授权范围包含未知的 scope。');
       }
-      if (!available.includes(scope)) {
+      if (!available.includes(scope) || !canUseMcpScope(scope, identity.role)) {
         throw new ForbiddenException({
           code: 'INSUFFICIENT_SCOPE',
-          message: `当前空间尚未开放 ${scope}。`,
+          message: `当前空间或角色未开放 ${scope}。`,
         });
       }
       if (!scopes.includes(scope)) scopes.push(scope);
@@ -247,7 +250,7 @@ export class ApiKeysService {
         userId: stored.userId,
         name: stored.name,
         scopes: sortScopes(stored.scopes.map(({ scope }) => scope)) as McpScope[],
-        effectiveScopes: effective,
+        effectiveScopes: effective.filter((scope) => canUseMcpScope(scope, member.role)),
         role: member.role,
       },
     };
@@ -271,7 +274,7 @@ export class ApiKeysService {
     return MCP_SCOPES.map((scope) => ({
       value: scope,
       label: MCP_SCOPE_LABELS[scope],
-      enabled: available.has(scope),
+      enabled: available.has(scope) && canUseMcpScope(scope, identity.role),
     }));
   }
 }

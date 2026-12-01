@@ -6,6 +6,7 @@ import { AiAccessPage } from './pages/AiAccessPage';
 import { ChartsPage } from './pages/ChartsPage';
 import { DashboardsPage } from './pages/DashboardsPage';
 import { DataSourcesPage } from './pages/DataSourcesPage';
+import { HelpPage } from './pages/HelpPage';
 import { HomePage } from './pages/HomePage';
 import { LoginPage } from './pages/LoginPage';
 import { SpaceGate } from './pages/SpaceGate';
@@ -99,12 +100,18 @@ export function App() {
             path="/knowledge/:topic?/:version?"
             element={
               <Suspense fallback={<p role="status">正在加载业务知识…</p>}>
-                <KnowledgePage userId={active.user.id} spaceId={active.space.id} />
+                <KnowledgePage
+                  key={`${active.user.id}/${active.space.id}`}
+                  userId={active.user.id}
+                  spaceId={active.space.id}
+                  canManage={active.space.role === 'admin'}
+                />
               </Suspense>
             }
           />
           <Route path="/data-sources" element={<DataSourcesPage />} />
           <Route path="/ai-access" element={<AiAccessPage />} />
+          <Route path="/help" element={<HelpPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </AppShell>
