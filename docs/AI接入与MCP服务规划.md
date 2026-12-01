@@ -50,6 +50,8 @@
 
 ## 4. 工具契约
 
+知识试点工具 `search_knowledge`、`get_knowledge` 及 `run_chart` 的可选版本绑定见 [业务知识库方案](业务知识库方案.md#实施与运维)。
+
 工具通过 `tools/list` 提供描述、输入/输出 Schema 和注解。`tools/call` 独立校验身份、scope、参数及业务权限。成功和业务错误均用 HTTP 200，格式见附录 A。认证、scope 和限流失败使用 HTTP 状态码。跨空间和无权发现的资源统一返回工具错误 `NOT_FOUND`。 [MCP Tools 规范](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)
 
 读工具设置 `readOnlyHint: true`。写工具设置 `readOnlyHint: false`，在约定的幂等期限内支持同参数重试，设置 `idempotentHint: true`。`create_chart` 仅新增记录，设置 `destructiveHint: false`。`update_chart`、`delete_chart` 会修改已有图表状态，`run_chart` 可能替换最近结果指针，这三个工具设置 `destructiveHint: true`。`delete_chart` 的描述和输出均说明操作可恢复。 [MCP ToolAnnotations](https://modelcontextprotocol.io/specification/2026-07-28/schema#toolannotations)

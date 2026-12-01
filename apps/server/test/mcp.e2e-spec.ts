@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { NestFactory } from '@nestjs/core';
@@ -31,6 +31,7 @@ describe('MCP HTTP entry (e2e)', () => {
   let prisma: PrismaClient;
 
   beforeAll(async () => {
+    writeFileSync(databasePath, '');
     process.env.DATABASE_URL = `file:${databasePath}`;
     process.env.MCP_ENABLED = 'true';
     process.env.MCP_ALLOWED_ORIGINS = 'http://allowed.example';

@@ -1,0 +1,42 @@
+{
+  "versions": [
+    {
+      "topic": "sales",
+      "version": 1,
+      "owner": "经营分析组",
+      "aliases": ["销售经营", "净销售额", "净销额", "退款后销售额"],
+      "demo": true,
+      "reviewedBy": "仓库既有演示文档"
+    },
+    {
+      "topic": "inventory",
+      "version": 1,
+      "owner": "仓储运营组",
+      "aliases": ["可用库存", "临期库存", "缺货 SKU"],
+      "demo": true,
+      "reviewedBy": "仓库既有演示文档"
+    },
+    {
+      "topic": "processing",
+      "version": 1,
+      "owner": "仓储运营组",
+      "aliases": ["加工损耗率", "入库差额", "加工批次"],
+      "demo": true,
+      "reviewedBy": "仓库既有演示文档"
+    },
+    {
+      "topic": "live",
+      "version": 1,
+      "owner": "直播运营组",
+      "aliases": ["场次归因", "退款后成交额", "直播净成交额"],
+      "demo": true,
+      "reviewedBy": "仓库既有演示文档"
+    }
+  ],
+  "activate": [
+    { "topic": "sales", "version": 1 },
+    { "topic": "inventory", "version": 1 },
+    { "topic": "processing", "version": 1 },
+    { "topic": "live", "version": 1 }
+  ]
+}

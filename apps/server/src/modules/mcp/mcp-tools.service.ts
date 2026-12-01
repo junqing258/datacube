@@ -20,6 +20,12 @@ import { ExecutionsService } from '../executions/executions.service';
 import { type InvocationIdentity } from '../auth/invocation';
 import { type McpScope } from '../api-keys/api-key-scopes';
 import { chartKinds } from '../charts/chart-spec';
+import { KnowledgeService } from '../knowledge/knowledge.service';
+import {
+  knowledgeKinds,
+  knowledgeReference,
+  type KnowledgeKind,
+} from '../knowledge/knowledge.types';
 
 const chartKindsEnum = [...chartKinds];
 
@@ -226,6 +232,40 @@ const runOutput = okSchema(
   ['executionId', 'status'],
 );
 
+const knowledgeText = { type: 'string' };
+const knowledgeId = { type: 'string', pattern: '^[a-z][a-z0-9_-]{0,79}$' };
+const versionNumber = { type: 'integer', minimum: 1, maximum: 2147483647 };
+const knowledgeRefSchema = {
+  type: 'object',
+  properties: { topic: knowledgeId, version: versionNumber, key: knowledgeId },
+  required: ['topic', 'version', 'key'],
+  additionalProperties: false,
+};
+const knowledgeCitationSchema = {
+  type: 'object',
+  properties: {
+    reference: knowledgeRefSchema,
+    url: knowledgeText,
+    queryVersionId: knowledgeText,
+    mappingVersionId: knowledgeText,
+    snapshotId: knowledgeText,
+    ordersAsOf: knowledgeText,
+    refundsAsOf: knowledgeText,
+    statisticalPeriod: timeRangeSchema,
+  },
+  required: [
+    'reference',
+    'url',
+    'queryVersionId',
+    'mappingVersionId',
+    'snapshotId',
+    'ordersAsOf',
+    'refundsAsOf',
+    'statisticalPeriod',
+  ],
+  additionalProperties: false,
+};
+
 const getResultOutput = {
   oneOf: [
     okSchema(
@@ -253,6 +293,7 @@ const getResultOutput = {
         returnedRowCount: { type: 'integer', minimum: 0 },
         actualTimeRange: { anyOf: [timeRangeSchema, { type: 'null' }] },
         expiresAt: { type: 'string' },
+        knowledge: knowledgeCitationSchema,
       },
       [
         'executionId',
@@ -288,9 +329,12 @@ export const MCP_TOOL_SCOPES: Record<string, McpScope[]> = {
   delete_chart: ['chart:archive', 'chart:read'],
   run_chart: ['chart:execute'],
   get_chart_result: ['chart:execute'],
+  search_knowledge: ['knowledge:read'],
+  get_knowledge: ['knowledge:read'],
 };
 
 export const MCP_INSTRUCTIONS = [
+  '先用 search_knowledge 查找业务口径，再按确切版本调用 get_knowledge。存在多个口径时先澄清。仅在返回可执行引用时提交知识绑定。',
   'DataCube 提供企业的数据集和图表。图表 ID 与返回的 url 一一对应，请在回答中给出链接便于用户核对。',
   '归档（delete_chart）会从默认列表移除图表，但看板卡片仍保留并显示已归档状态；操作可恢复，请在归档前向用户确认图表名称、revision 与 referencedBy。',
   '写工具要求在 24 小时内使用同一 idempotencyKey 重试；参数变化时必须更换幂等键。',
@@ -381,6 +425,9 @@ function businessCode(error: unknown) {
           case 'REVISION_CONFLICT':
           case 'IDEMPOTENCY_CONFLICT':
           case 'RESULT_METADATA_TOO_LARGE':
+          case 'KNOWLEDGE_VERSION_NOT_FOUND':
+          case 'KNOWLEDGE_BINDING_STALE':
+          case 'KNOWLEDGE_PARAMETER_UNSUPPORTED':
             return code;
           default:
             break;
@@ -431,10 +478,92 @@ export class McpToolsService {
     private readonly charts: ChartsService,
     private readonly datasets: DatasetsService,
     private readonly executions: ExecutionsService,
+    private readonly knowledge: KnowledgeService,
   ) {}
 
   private descriptors(): McpToolDescriptor[] {
     return [
+      {
+        name: 'search_knowledge',
+        title: '搜索业务知识',
+        description: '搜索当前空间已授权的业务知识，按关键词、别名和常见问法查询。',
+        scopes: MCP_TOOL_SCOPES.search_knowledge,
+        inputSchema: {
+          type: 'object',
+          properties: {
+            q: { type: 'string', maxLength: 200 },
+            topic: knowledgeId,
+            kind: { type: 'string', enum: [...knowledgeKinds] },
+            offset: { type: 'integer', minimum: 0, maximum: 10000 },
+            limit: { type: 'integer', minimum: 1, maximum: 100 },
+          },
+          additionalProperties: false,
+        },
+        outputSchema: okSchema(
+          {
+            items: { type: 'array', items: { type: 'object', additionalProperties: true } },
+            total: { type: 'integer' },
+            nextOffset: { type: ['integer', 'null'] },
+          },
+          ['items', 'total', 'nextOffset'],
+        ),
+        annotations: { readOnlyHint: true, idempotentHint: true },
+        handler: (identity, args) =>
+          this.knowledge.search(identity, {
+            q: args.q as string | undefined,
+            topic: args.topic as string | undefined,
+            kind: args.kind as KnowledgeKind | undefined,
+            offset: args.offset as number | undefined,
+            limit: args.limit as number | undefined,
+          }),
+      },
+      {
+        name: 'get_knowledge',
+        title: '读取业务知识',
+        description:
+          '按主题及确切版本读取正文或指标。对象键省略时读取整个主题。确切版本可直接使用搜索结果中的 version。',
+        scopes: MCP_TOOL_SCOPES.get_knowledge,
+        inputSchema: {
+          type: 'object',
+          properties: knowledgeRefSchema.properties,
+          required: ['topic'],
+          additionalProperties: false,
+        },
+        outputSchema: okSchema(
+          {
+            topic: knowledgeId,
+            version: versionNumber,
+            versions: { type: 'array', items: versionNumber },
+            title: knowledgeText,
+            summary: knowledgeText,
+            owner: knowledgeText,
+            demo: { type: 'boolean' },
+            url: knowledgeText,
+            markdown: nullableString,
+            objects: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          },
+          [
+            'topic',
+            'version',
+            'versions',
+            'title',
+            'summary',
+            'owner',
+            'demo',
+            'url',
+            'markdown',
+            'objects',
+          ],
+        ),
+        annotations: { readOnlyHint: true, idempotentHint: true },
+        handler: (identity, args) =>
+          this.knowledge.detail(
+            identity,
+            String(args.topic),
+            args.version as number | undefined,
+            args.key === args.topic ? undefined : (args.key as string | undefined),
+          ),
+      },
       {
         name: 'list_datasets',
         title: '列出数据集',
@@ -580,6 +709,7 @@ export class McpToolsService {
           properties: {
             chartId: { type: 'string', minLength: 1 },
             parameters: { type: 'object', additionalProperties: scalar },
+            knowledge: knowledgeRefSchema,
             idempotencyKey: { type: 'string', minLength: 1, maxLength: 200 },
           },
           required: ['chartId', 'idempotencyKey'],
@@ -592,7 +722,12 @@ export class McpToolsService {
             identity,
             String(args.chartId),
             { parameters: args.parameters },
-            { origin: 'mcp', idempotencyKey: String(args.idempotencyKey) },
+            {
+              origin: 'mcp',
+              idempotencyKey: String(args.idempotencyKey),
+              knowledge:
+                args.knowledge === undefined ? undefined : knowledgeReference.parse(args.knowledge),
+            },
           );
           return { executionId: execution.id, status: execution.status };
         },

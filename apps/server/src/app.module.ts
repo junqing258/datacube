@@ -7,6 +7,7 @@ import { DashboardsModule } from './modules/dashboards/dashboards.module';
 import { DatasetsModule } from './modules/datasets/datasets.module';
 import { ExecutionsModule } from './modules/executions/executions.module';
 import { HealthModule } from './modules/health/health.module';
+import { KnowledgeModule } from './modules/knowledge/knowledge.module';
 import { McpModule } from './modules/mcp/mcp.module';
 import { PrismaModule } from './prisma/prisma.module';
 
@@ -25,6 +26,7 @@ import { PrismaModule } from './prisma/prisma.module';
     ChartsModule,
     DashboardsModule,
     ExecutionsModule,
+    KnowledgeModule,
     McpModule,
   ],
 })

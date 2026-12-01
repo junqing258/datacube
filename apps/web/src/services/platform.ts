@@ -80,7 +80,7 @@ export interface ChartRecord {
   referencedBy: number;
   createdAt: string;
   updatedAt: string;
-  knowledge?: { topic: string; version: number }[];
+  knowledge?: { topic: string; version: number; spaceId: string }[];
   spec?: ChartSpec | null;
   specRedacted?: boolean;
   latest: {

@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { DatasetsService } from '../datasets/datasets.service';
 import { readChartSpec, readDisplay, type ChartSpec, type SqlChartSpec } from './chart-spec';
+import { KnowledgeService } from '../knowledge/knowledge.service';
 import { type InvocationIdentity, isMcp } from '../auth/invocation';
 
 const idempotencyWindowMs = 24 * 60 * 60_000;
@@ -222,6 +223,7 @@ export class ChartsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly datasets: DatasetsService,
+    private readonly knowledge: KnowledgeService,
   ) {}
 
   private relations = {
@@ -343,7 +345,9 @@ export class ChartsService {
       archived: Boolean(chart.archivedAt),
       archivedAt: chart.archivedAt?.toISOString() ?? null,
       referencedBy: chart._count?.cards ?? 0,
-      knowledge: chart.knowledge ?? [],
+      knowledge: (await this.knowledge.visibleReferences(identity, chart.knowledge ?? [])).map(
+        (reference) => ({ ...reference, spaceId: identity.spaceId }),
+      ),
       createdAt: chart.createdAt.toISOString(),
       updatedAt: chart.updatedAt.toISOString(),
       ...(withSpec ? { spec: resolved.spec, specRedacted: resolved.specRedacted } : {}),

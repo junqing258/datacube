@@ -29,6 +29,12 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { type InvocationIdentity } from '../auth/invocation';
 import { McpSettingsService } from '../mcp/mcp-settings.service';
+import { KnowledgeService } from '../knowledge/knowledge.service';
+import {
+  knowledgeReference,
+  knowledgeUrl,
+  type KnowledgeReference,
+} from '../knowledge/knowledge.types';
 
 const resultTtlMs = 7 * 24 * 60 * 60_000;
 const cleanupIntervalMs = 6 * 60 * 60_000;
@@ -107,6 +113,9 @@ function mapErrorCode(code: string) {
     case 'REVISION_CONFLICT':
     case 'RESULT_EXPIRED':
     case 'RESULT_METADATA_TOO_LARGE':
+    case 'KNOWLEDGE_BINDING_STALE':
+    case 'KNOWLEDGE_VERSION_NOT_FOUND':
+    case 'KNOWLEDGE_PARAMETER_UNSUPPORTED':
       return code;
     default:
       return 'INVALID_QUERY';
@@ -229,6 +238,7 @@ export class ExecutionsService implements OnModuleInit, OnModuleDestroy {
     private readonly prisma: PrismaService,
     private readonly datasets: DatasetsService,
     private readonly settings: McpSettingsService,
+    private readonly knowledge: KnowledgeService,
   ) {}
 
   onModuleInit() {
@@ -353,7 +363,11 @@ export class ExecutionsService implements OnModuleInit, OnModuleDestroy {
     identity: InvocationIdentity,
     chartId: string,
     body: unknown,
-    options: { origin?: 'web' | 'mcp'; idempotencyKey?: string } = {},
+    options: {
+      origin?: 'web' | 'mcp';
+      idempotencyKey?: string;
+      knowledge?: KnowledgeReference;
+    } = {},
   ) {
     const origin = options.origin ?? 'web';
     const { chart, spec } = await this.chartContext(identity.spaceId, chartId);
@@ -371,7 +385,33 @@ export class ExecutionsService implements OnModuleInit, OnModuleDestroy {
       );
     }
     const provided = record(body) ? body.parameters : undefined;
+    const context = options.knowledge
+      ? await this.knowledge.binding(identity, options.knowledge, chartId, chart.queryId)
+      : undefined;
+    if (
+      context &&
+      Object.keys(record(provided) ? provided : {}).some(
+        (name) => !context.binding.parameters.includes(name),
+      )
+    ) {
+      throw new BadRequestException({
+        code: 'KNOWLEDGE_PARAMETER_UNSUPPORTED',
+        message: '该口径不支持请求的查询参数。',
+      });
+    }
     const parameters = effectiveParameters(spec, provided);
+    if (
+      context &&
+      Object.entries(context.binding.allowedValues).some(
+        ([name, values]) =>
+          typeof parameters[name] !== 'string' || !values.includes(parameters[name]),
+      )
+    ) {
+      throw new BadRequestException({
+        code: 'KNOWLEDGE_PARAMETER_UNSUPPORTED',
+        message: '该口径不支持请求的查询维度或参数值。',
+      });
+    }
     const subsetOnly = origin === 'mcp';
     await this.datasets.authorizeSpec(identity, spec.datasetId, spec.sql, { subsetOnly });
     const deadlineAt = new Date(Date.now() + this.settings.executionTimeoutMs);
@@ -388,7 +428,11 @@ export class ExecutionsService implements OnModuleInit, OnModuleDestroy {
         });
       }
       key = options.idempotencyKey.trim();
-      hash = digest({ chartId, parameters: stable(canonicalParameters(parameters)) });
+      hash = digest({
+        chartId,
+        parameters: stable(canonicalParameters(parameters)),
+        knowledge: options.knowledge,
+      });
       const existing = await this.findRunIdempotency(identity, key, hash);
       if (existing) {
         await this.authorizeRunKey(identity);
@@ -409,6 +453,7 @@ export class ExecutionsService implements OnModuleInit, OnModuleDestroy {
             origin,
             status: 'queued',
             parameters: JSON.stringify(parameters),
+            knowledgeBinding: options.knowledge ? JSON.stringify(options.knowledge) : undefined,
             deadlineAt,
             acceptedDisplayKind: readDisplaySafe(chart.display, chart.name).kind,
             acceptedExecutionRevision: chart.executionRevision,
@@ -622,12 +667,20 @@ export class ExecutionsService implements OnModuleInit, OnModuleDestroy {
       const authorized = await this.datasets.authorizeSpec(identity, spec.datasetId, spec.sql, {
         subsetOnly: execution.apiKeyId !== null,
       });
+      const knowledge = execution.knowledgeBinding
+        ? await this.knowledge.binding(
+            identity,
+            knowledgeReference.parse(JSON.parse(execution.knowledgeBinding)),
+            execution.chart.id,
+            execution.queryId,
+          )
+        : undefined;
       const result = await this.datasets.executeSql(
         identity,
         spec.datasetId,
         spec.sql,
         parameters,
-        { subsetOnly: execution.apiKeyId !== null },
+        { subsetOnly: execution.apiKeyId !== null, knowledge: knowledge?.binding },
       );
       const validated = validateRows(execution.acceptedDisplayKind, spec, {
         columns: result.columns,
@@ -657,6 +710,20 @@ export class ExecutionsService implements OnModuleInit, OnModuleDestroy {
         ],
         requestedTimeRange: requestedRange(parameters),
         actualTimeRange: timeRangeOf(result.dataset.timeField, validated),
+        knowledge: knowledge && {
+          reference: knowledge.reference,
+          url: knowledgeUrl(
+            identity.spaceId,
+            knowledge.reference.topic,
+            knowledge.reference.version,
+            knowledge.reference.key,
+          ),
+          queryVersionId: execution.queryId,
+          mappingVersionId: knowledge.binding.mappingVersionId,
+          snapshotId: knowledge.binding.snapshotId,
+          ...knowledge.binding.sources,
+          statisticalPeriod: requestedRange(parameters),
+        },
         executedAt: execution.startedAt?.toISOString() ?? completedAt.toISOString(),
       });
       await this.prisma.$transaction(async (tx) => {
@@ -764,8 +831,12 @@ export class ExecutionsService implements OnModuleInit, OnModuleDestroy {
     let resultExpired = false;
     if (execution.status === 'succeeded') {
       const checked = await this.datasets.validateProvenance(identity, execution.provenance);
-      if (checked.ok) provenance = checked.provenance;
-      else if (checked.reason === 'not_found') {
+      if (checked.ok) {
+        provenance = { ...checked.provenance };
+        if (!(await this.visibleKnowledgeCitation(identity, checked.provenance))) {
+          delete provenance.knowledge;
+        }
+      } else if (checked.reason === 'not_found') {
         throw new NotFoundException({ code: 'NOT_FOUND', message: '执行记录不存在。' });
       } else if (checked.reason === 'forbidden') {
         throw new ForbiddenException({ code: 'FORBIDDEN', message: '没有读取该结果的权限。' });
@@ -880,6 +951,18 @@ export class ExecutionsService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  private async visibleKnowledgeCitation(
+    identity: InvocationIdentity,
+    provenance: Record<string, unknown>,
+  ) {
+    const citation = provenance.knowledge;
+    if (!record(citation)) return undefined;
+    const checked = knowledgeReference.safeParse(citation.reference);
+    if (!checked.success || !(await this.knowledge.canReadReference(identity, checked.data)))
+      return undefined;
+    return citation;
+  }
+
   /** MCP result projection with same-key ownership, dependency checks and truncation. */
   async mcpResult(identity: InvocationIdentity, executionId: string) {
     const execution = await this.prisma.queryExecution.findFirst({
@@ -914,6 +997,8 @@ export class ExecutionsService implements OnModuleInit, OnModuleDestroy {
       }
       throw new GoneException({ code: 'RESULT_EXPIRED', message: '查询结果已失效，请重新执行。' });
     }
+    const knowledge = await this.visibleKnowledgeCitation(identity, checked.provenance);
+    const citation = knowledge ? { knowledge } : {};
     const columns = JSON.parse(execution.result.columns) as string[];
     const rows = JSON.parse(execution.result.rows) as QueryRow[];
     let returned: QueryRow[] = [];
@@ -932,6 +1017,7 @@ export class ExecutionsService implements OnModuleInit, OnModuleDestroy {
         truncated: false,
         returnedRowCount: returned.length + 1,
         actualTimeRange: actualRange(checked.provenance),
+        ...citation,
         expiresAt: execution.result.expiresAt.toISOString(),
       };
       if (Buffer.byteLength(JSON.stringify(candidate), 'utf8') > maxMcpResultBytes) {
@@ -950,6 +1036,7 @@ export class ExecutionsService implements OnModuleInit, OnModuleDestroy {
         truncated: rows.length > 0,
         returnedRowCount: 0,
         actualTimeRange: actualRange(checked.provenance),
+        ...citation,
         expiresAt: execution.result.expiresAt.toISOString(),
       };
       if (Buffer.byteLength(JSON.stringify(empty), 'utf8') > maxMcpResultBytes) {
@@ -968,6 +1055,7 @@ export class ExecutionsService implements OnModuleInit, OnModuleDestroy {
       rows: returned,
       truncated,
       returnedRowCount: returned.length,
+      ...citation,
       actualTimeRange: actualRange(checked.provenance),
       expiresAt: execution.result.expiresAt.toISOString(),
     };

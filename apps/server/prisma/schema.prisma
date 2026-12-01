@@ -48,6 +48,7 @@ model Space {
   members     SpaceMember[]
   connections DataConnection[]
   dashboards  Dashboard[]
+  knowledgeVersions KnowledgeVersion[]
 }
 
 model SpaceMember {
@@ -253,6 +254,31 @@ model KnowledgeGrant {
   @@id([spaceId, userId, topic])
 }
 
+model KnowledgeVersion {
+  spaceId   String
+  topic     String
+  version   Int
+  digest    String
+  content   String // JSON, reviewed Markdown and catalog snapshots
+  createdAt DateTime @default(now())
+
+  space   Space                   @relation(fields: [spaceId], references: [id], onDelete: Restrict)
+  current ActiveKnowledgeVersion?
+
+  @@id([spaceId, topic, version])
+}
+
+model ActiveKnowledgeVersion {
+  spaceId String
+  topic   String
+  version Int
+
+  publication KnowledgeVersion @relation(fields: [spaceId, topic, version], references: [spaceId, topic, version], onDelete: Restrict)
+
+  @@id([spaceId, topic])
+  @@unique([spaceId, topic, version])
+}
+
 // Immutable query definition. Editing a saved query creates a new row.
 model QueryDefinition {
   id        String   @id @default(cuid())
@@ -435,6 +461,7 @@ model QueryExecution {
   origin          String
   status          String    @default("queued") // queued | running | succeeded | failed | timed_out | cancelled | denied
   parameters      String? // JSON, sanitized effective filters
+  knowledgeBinding String? // JSON, accepted versioned metric reference
   provenance      String? // JSON, sources, knowledge versions, data times and actual time range
   resultRef       String?
   resultExpiresAt DateTime?

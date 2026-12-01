@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppShell } from './components/AppShell';
 import { AiAccessPage } from './pages/AiAccessPage';
@@ -7,12 +7,16 @@ import { ChartsPage } from './pages/ChartsPage';
 import { DashboardsPage } from './pages/DashboardsPage';
 import { DataSourcesPage } from './pages/DataSourcesPage';
 import { HomePage } from './pages/HomePage';
-import { KnowledgePage } from './pages/KnowledgePage';
 import { LoginPage } from './pages/LoginPage';
 import { SpaceGate } from './pages/SpaceGate';
 import { apiFailure } from './services/api';
 import { getSession, refreshSession, type SessionPayload } from './services/auth';
 import ChartEditorPage from './pages/ChartEditorPage';
+
+const KnowledgePage = lazy(async () => {
+  const { KnowledgePage } = await import('./pages/KnowledgePage');
+  return { default: KnowledgePage };
+});
 
 export function App() {
   const queryClient = useQueryClient();
@@ -32,6 +36,7 @@ export function App() {
     void queryClient.invalidateQueries({ queryKey: ['dashboards'] });
     void queryClient.invalidateQueries({ queryKey: ['charts'] });
     void queryClient.invalidateQueries({ queryKey: ['datasets'] });
+    void queryClient.invalidateQueries({ queryKey: ['knowledge'] });
   }
 
   const signedInUserId = active?.user.id;
@@ -90,7 +95,14 @@ export function App() {
           <Route path="/charts" element={<ChartsPage />} />
           <Route path="/charts/new" element={<ChartEditorPage />} />
           <Route path="/charts/:chartId/edit" element={<ChartEditorPage />} />
-          <Route path="/knowledge/:topic?/:version?" element={<KnowledgePage />} />
+          <Route
+            path="/knowledge/:topic?/:version?"
+            element={
+              <Suspense fallback={<p role="status">正在加载业务知识…</p>}>
+                <KnowledgePage userId={active.user.id} spaceId={active.space.id} />
+              </Suspense>
+            }
+          />
           <Route path="/data-sources" element={<DataSourcesPage />} />
           <Route path="/ai-access" element={<AiAccessPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />

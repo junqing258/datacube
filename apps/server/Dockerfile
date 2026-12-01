@@ -12,6 +12,12 @@ COPY apps/web/package.json apps/web/package.json
 RUN npm install --global pnpm@12.15.0 && pnpm install --frozen-lockfile
 COPY apps/server/src apps/server/src
 COPY apps/server/prisma apps/server/prisma
+RUN for migration_dir in apps/server/prisma/migrations/*/; do \
+      if [ ! -f "${migration_dir}migration.sql" ]; then \
+        printf 'Missing Prisma migration file: %s\n' "${migration_dir}migration.sql" >&2; \
+        exit 1; \
+      fi; \
+    done
 COPY apps/server/tsconfig*.json apps/server/
 COPY apps/web apps/web
 COPY docs/prototype/knowledge-data.js docs/prototype/knowledge-data.js

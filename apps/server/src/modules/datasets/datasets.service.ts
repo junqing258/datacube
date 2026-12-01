@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   HttpException,
   Injectable,
@@ -20,6 +21,7 @@ import {
   type RowDataPacket,
 } from 'mysql2/promise';
 import { querySqlite } from './sqlite-query';
+import type { KnowledgeBinding } from '../knowledge/knowledge.types';
 import { analyzeSql, type SqlDependency, type SqlDialect } from './sql-analysis';
 import { PrismaService } from '../../prisma/prisma.service';
 import { type InvocationIdentity } from '../auth/invocation';
@@ -250,6 +252,24 @@ export class DatasetsService implements OnModuleDestroy {
     // Field grants are an allowlist. Empty means no field access, never "all".
     if (admin) return granted.has(field.id) || !field.sensitive;
     return granted.has(field.id);
+  }
+
+  async visibleFieldIds(identity: InvocationIdentity, datasetId: string) {
+    try {
+      const { dataset, admin, fieldGrants } = await this.loadRows(
+        identity.spaceId,
+        identity.userId,
+        identity.role,
+        datasetId,
+      );
+      const granted = new Set(fieldGrants);
+      return new Set(
+        dataset.fields.filter((field) => this.allowed(field, admin, granted)).map(({ id }) => id),
+      );
+    } catch (error) {
+      if (error instanceof NotFoundException) return null;
+      throw error;
+    }
   }
 
   private async load(
@@ -770,7 +790,10 @@ export class DatasetsService implements OnModuleDestroy {
     datasetId: string,
     query: string,
     params: Record<string, Cell>,
-    options: { subsetOnly?: boolean } = {},
+    options: {
+      subsetOnly?: boolean;
+      knowledge?: Pick<KnowledgeBinding, 'mappingVersionId' | 'snapshotId' | 'sources'>;
+    } = {},
   ) {
     const authorized = await this.authorizeSql(
       identity.spaceId,
@@ -783,6 +806,29 @@ export class DatasetsService implements OnModuleDestroy {
     const { dataset } = authorized;
     if (!dataset.mappingVersionId) {
       throw new DatasetUnavailableException('数据集缺少生效的映射版本，请发布映射后重试。');
+    }
+    if (options.knowledge) {
+      const { mappingVersionId, snapshotId } = options.knowledge;
+      const active = await this.prisma.activeDatasetSnapshot.findFirst({
+        where: {
+          spaceId: identity.spaceId,
+          datasetId,
+          snapshotId,
+          snapshot: {
+            status: 'succeeded',
+            storageRef: dataset.table,
+            dataAsOf: new Date(options.knowledge.sources.refundsAsOf),
+          },
+          dataset: { activeMappingVersionId: mappingVersionId },
+        },
+        select: { snapshotId: true },
+      });
+      if (!active || dataset.mappingVersionId !== mappingVersionId) {
+        throw new ConflictException({
+          code: 'KNOWLEDGE_BINDING_STALE',
+          message: '指标查询的数据映射或快照已变更。',
+        });
+      }
     }
     const statement = query.trim().replace(/;$/, '');
     const connection = await this.connection(dataset.connectionId);

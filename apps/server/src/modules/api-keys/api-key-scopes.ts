@@ -5,6 +5,7 @@ export const MCP_SCOPES = [
   'chart:update',
   'chart:archive',
   'chart:execute',
+  'knowledge:read',
 ] as const;
 
 export type McpScope = (typeof MCP_SCOPES)[number];
@@ -16,6 +17,7 @@ export const MCP_SCOPE_LABELS: Record<McpScope, string> = {
   'chart:update': '更新图表',
   'chart:archive': '归档图表',
   'chart:execute': '执行图表查询',
+  'knowledge:read': '读取业务知识',
 };
 
 export function isMcpScope(value: string): value is McpScope {

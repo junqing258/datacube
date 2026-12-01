@@ -109,6 +109,7 @@ export class McpHttpService implements OnModuleDestroy {
 
   middleware() {
     return (request: Request, response: Response, next: NextFunction) => {
+      response.setHeader('Cache-Control', 'private, no-store');
       void this.handle(request, response).catch(next);
     };
   }

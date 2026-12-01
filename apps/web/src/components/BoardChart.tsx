@@ -126,6 +126,7 @@ function readScriptDraft(spec?: ChartSpec | null): ScriptDraft | undefined {
 
 export function BoardChart({
   chart,
+  boardId,
   title,
   fullWidth = false,
   presenting = false,
@@ -134,6 +135,7 @@ export function BoardChart({
   dashboardDates,
 }: {
   chart: ChartSummary;
+  boardId?: string;
   title?: string;
   fullWidth?: boolean;
   presenting?: boolean;
@@ -157,6 +159,7 @@ export function BoardChart({
     staleTime: 30_000,
   });
   const spec = detail.data?.spec;
+  const knowledge = detail.data?.knowledge?.[0];
   const redacted = detail.data?.specRedacted === true;
   const detailFailure = detail.isError ? apiFailure(detail.error) : undefined;
   const detailUnavailable =
@@ -507,12 +510,12 @@ export function BoardChart({
                 <Download size={14} aria-hidden="true" /> CSV
               </a>
             )}
-            {detail.data?.knowledge?.[0] && (
+            {knowledge && (
               <Link
                 className="dc-btn-text self-center"
-                to={`/knowledge/${detail.data.knowledge[0].topic}/${detail.data.knowledge[0].version}`}
+                to={`/knowledge/${knowledge.topic}/v${knowledge.version}?${new URLSearchParams({ space: knowledge.spaceId, ...(boardId ? { board: boardId } : {}) })}`}
               >
-                查看口径 · v{detail.data.knowledge[0].version} →
+                查看口径 · v{knowledge.version} →
               </Link>
             )}
           </div>

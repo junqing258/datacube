@@ -386,6 +386,7 @@ export function DashboardsPage() {
                     <BoardChart
                       key={card.id}
                       chart={card.chart}
+                      boardId={board.id}
                       title={card.title}
                       fullWidth={card.layout?.fullWidth === true}
                       presenting={presenting}
