@@ -1,4 +1,12 @@
-import { ArrowRight, BookOpen, Bot, Cable, ChartNoAxesCombined, LayoutGrid } from 'lucide-react';
+import {
+  ArrowRight,
+  BookOpen,
+  Bot,
+  Cable,
+  ChartNoAxesCombined,
+  ExternalLink,
+  LayoutGrid,
+} from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { PageHeading } from '../components/PageParts';
 
@@ -62,8 +70,19 @@ const questions = [
 
 export function HelpPage() {
   return (
-    <div className="max-w-5xl space-y-8">
-      <PageHeading title="帮助" description="了解如何从数据集创建图表、制作看板和连接外部工具。" />
+    <div className="space-y-8">
+      <PageHeading title="帮助" description="了解如何从数据集创建图表、制作看板和连接外部工具。">
+        <a
+          className="dc-btn"
+          href="https://github.com/junqing258/datacube"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="GitHub 仓库（在新标签页打开）"
+        >
+          GitHub 仓库
+          <ExternalLink className="size-4" aria-hidden="true" />
+        </a>
+      </PageHeading>
 
       <section aria-labelledby="help-guides">
         <h2 id="help-guides" className="mb-3 text-xl font-semibold">
