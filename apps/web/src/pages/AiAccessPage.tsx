@@ -1,4 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ChevronDown } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { DataTable, Dialog, PageHeading, Pagination } from '../components/PageParts';
 import { apiMessage } from '../services/api';
@@ -8,6 +9,7 @@ import {
   getAiCalls,
   listApiKeys,
   revokeApiKey,
+  type AiTool,
   type ApiKeyRecord,
 } from '../services/aiAccess';
 
@@ -26,6 +28,85 @@ function statusOf(key: ApiKeyRecord) {
   return '有效';
 }
 
+function ToolCatalog({ tools }: { tools: AiTool[] }) {
+  const knowledge = { title: '业务知识', tools: [] as AiTool[] };
+  const datasets = { title: '数据集', tools: [] as AiTool[] };
+  const charts = { title: '图表', tools: [] as AiTool[] };
+  const other = { title: '其他工具', tools: [] as AiTool[] };
+  const groups = new Map([
+    ['knowledge', knowledge],
+    ['dataset', datasets],
+    ['chart', charts],
+  ]);
+  for (const tool of tools) {
+    const group = groups.get(tool.scopes[0]?.split(':')[0] ?? '') ?? other;
+    group.tools.push(tool);
+  }
+  const columns = [
+    [knowledge, datasets],
+    [charts, other],
+  ]
+    .map((column) => column.filter((group) => group.tools.length))
+    .filter((column) => column.length);
+
+  return (
+    <section className="dc-page-card mt-5" aria-labelledby="ai-tool-catalog">
+      <div className="flex items-baseline justify-between gap-3">
+        <h2 id="ai-tool-catalog">已上线工具</h2>
+        {tools.length > 0 && <span className="text-sm text-muted">{tools.length} 项</span>}
+      </div>
+      {tools.length ? (
+        <div
+          className={`mt-4 grid items-start gap-3 ${columns.length > 1 ? 'min-[860px]:grid-cols-2' : ''}`}
+        >
+          {columns.map((column) => (
+            <div key={column[0].title} className="grid min-w-0 gap-3">
+              {column.map(({ title, tools }) => (
+                <div
+                  key={title}
+                  className="min-w-0 overflow-hidden rounded-input border border-hairline"
+                >
+                  <h3 className="bg-surface-soft px-3 py-2">{title}</h3>
+                  <ul className="divide-y divide-hairline">
+                    {tools.map((tool) => (
+                      <li key={tool.name}>
+                        <details className="group">
+                          <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 hover:bg-surface-tint focus-visible:outline focus-visible:-outline-offset-2 [&::-webkit-details-marker]:hidden">
+                            <span className="min-w-0 flex-1">
+                              <span className="block text-sm font-medium">{tool.title}</span>
+                              <code className="block break-all text-xs leading-relaxed text-muted">
+                                {tool.name}
+                              </code>
+                            </span>
+                            <span className="dc-tag shrink-0">
+                              {tool.readOnly ? '只读' : tool.destructive ? '会修改状态' : '新增'}
+                            </span>
+                            <ChevronDown
+                              className="size-4 shrink-0 text-muted group-open:rotate-180"
+                              aria-hidden="true"
+                            />
+                          </summary>
+                          <p className="break-words px-3 pb-3 text-sm leading-6 text-muted">
+                            {tool.description}
+                          </p>
+                        </details>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="mt-3 text-sm text-muted">
+          当前空间还没有可用的工具。为空间启用 scope 后，工具清单会按授权显示。
+        </p>
+      )}
+    </section>
+  );
+}
+
 export function AiAccessPage() {
   const queryClient = useQueryClient();
   const [callPage, setCallPage] = useState(1);
@@ -37,8 +118,9 @@ export function AiAccessPage() {
     queryFn: () => getAiCalls(callPage, callPageSize),
     placeholderData: keepPreviousData,
   });
-  const [dialog, setDialog] = useState<'create' | 'key' | 'config'>();
+  const [dialog, setDialog] = useState<'create' | 'key'>();
   const [copyStatus, setCopyStatus] = useState('');
+  const [configCopyStatus, setConfigCopyStatus] = useState('');
   const [createdKey, setCreatedKey] = useState('');
   const [name, setName] = useState('');
   const [expiresInDays, setExpiresInDays] = useState(90);
@@ -62,12 +144,12 @@ export function AiAccessPage() {
     show('create');
   }
 
-  async function copy(value: string) {
+  async function copy(value: string, setStatus: (status: string) => void) {
     try {
       await navigator.clipboard.writeText(value);
-      setCopyStatus('已复制');
+      setStatus('已复制');
     } catch {
-      setCopyStatus('请手动选择并复制');
+      setStatus('请手动选择并复制');
     }
   }
 
@@ -96,7 +178,7 @@ export function AiAccessPage() {
   const scopeLabels = new Map(
     (overview.data?.scopes ?? []).map((scope) => [scope.value, scope.label]),
   );
-  const config = overview.data ? JSON.stringify(overview.data.clientConfig, null, 2) : '{}';
+  const config = overview.data && JSON.stringify(overview.data.clientConfig, null, 2);
   const callTotal = calls.data?.total ?? 0;
   const callPages = Math.max(1, Math.ceil(callTotal / callPageSize));
 
@@ -143,27 +225,27 @@ export function AiAccessPage() {
               尚未配置 MCP_PUBLIC_URL。部署时填写对外地址后，此处展示实际连接地址。
             </p>
           )}
-          <h3>已上线工具</h3>
-          {overview.data?.tools.length ? (
-            <ul className="grid gap-2 text-sm leading-6">
-              {overview.data.tools.map((tool) => (
-                <li key={tool.name}>
-                  <code>{tool.name}</code> · {tool.title}
-                  <span className="ml-1 text-muted">
-                    {tool.readOnly ? '只读' : tool.destructive ? '会修改图表状态' : '新增'}
-                  </span>
-                  <p className="text-muted">{tool.description}</p>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-muted">
-              当前空间还没有可用的工具。为空间启用 scope 后，工具清单会按授权显示。
-            </p>
+          {config && (
+            <section className="space-y-3 pt-2" aria-labelledby="mcp-client-config">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 id="mcp-client-config">MCP 客户端连接配置</h3>
+                <button
+                  type="button"
+                  className="dc-btn"
+                  onClick={() => copy(config, setConfigCopyStatus)}
+                >
+                  复制配置
+                </button>
+              </div>
+              <pre className="dc-code whitespace-pre-wrap break-words">{config}</pre>
+              <p className="text-sm text-muted">
+                将 <code>&lt;DATACUBE_API_KEY&gt;</code> 替换为创建的 API Key。
+              </p>
+              <p className="text-sm text-muted" role="status" hidden={!configCopyStatus}>
+                {configCopyStatus}
+              </p>
+            </section>
           )}
-          <button className="dc-btn" onClick={() => show('config')} disabled={!overview.data}>
-            查看连接配置
-          </button>
         </section>
         <section className="dc-page-card space-y-3">
           <span className="dc-tag">KEY</span>
@@ -185,6 +267,8 @@ export function AiAccessPage() {
           </p>
         </section>
       </div>
+
+      {overview.data && <ToolCatalog tools={overview.data.tools} />}
 
       <section className="dc-page-card mt-5">
         <h2>API Keys</h2>
@@ -345,29 +429,13 @@ export function AiAccessPage() {
           <p className="my-3 text-muted">完整密钥仅展示一次。关闭后将无法再次查看。</p>
           <pre className="dc-code">{createdKey}</pre>
           <div className="mt-4 flex flex-wrap gap-2">
-            <button className="dc-btn" onClick={() => copy(createdKey)}>
+            <button className="dc-btn" onClick={() => copy(createdKey, setCopyStatus)}>
               复制 API Key
             </button>
             <button className="dc-btn dc-btn-primary" onClick={() => show()}>
               已保存，关闭
             </button>
           </div>
-          {copyStatus && (
-            <p className="mt-2" role="status">
-              {copyStatus}
-            </p>
-          )}
-        </Dialog>
-      )}
-      {dialog === 'config' && (
-        <Dialog title="MCP 客户端连接配置" onClose={() => show()}>
-          <pre className="dc-code my-4">{config}</pre>
-          <p className="text-muted">
-            将地址与 API Key 配置到支持自定义 Authorization 请求头的 MCP 客户端。
-          </p>
-          <button className="dc-btn mt-3" onClick={() => copy(config)}>
-            复制配置
-          </button>
           {copyStatus && (
             <p className="mt-2" role="status">
               {copyStatus}
